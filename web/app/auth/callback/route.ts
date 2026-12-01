@@ -52,7 +52,15 @@ export async function GET(req: Request) {
   const { error } = await supabase.auth.exchangeCodeForSession(code);
   if (error) {
     // 대표 사례: code_verifier 쿠키 부재 (링크를 요청한 브라우저와 다른
-    // 브라우저에서 열었을 때). 메시지를 그대로 노출해 원인을 식별한다.
+    // 브라우저에서 열었을 때). 이때는 계정에 문제가 없다: 메일의 링크를 누른 순간
+    // 이메일 확인(가입)은 서버에서 끝났고, 이 브라우저에서 로그인만 이어지지 않은 것이다.
+    // 영어 원문은 겁을 주기만 해서, 무엇을 하면 되는지로 바꿔 보여 준다.
+    if (/code verifier/i.test(error.message)) {
+      return fail(
+        url,
+        "이메일 확인은 끝났습니다. 다만 이 브라우저는 로그인 링크를 요청한 브라우저가 아니라서 로그인이 이어지지 않았습니다. 이 브라우저에서 이메일을 적고 [매직 링크 받기]를 다시 누른 뒤, 같은 브라우저에서 메일의 링크를 눌러 주세요.",
+      );
+    }
     return fail(url, `세션 교환 실패: ${error.message}`);
   }
 
