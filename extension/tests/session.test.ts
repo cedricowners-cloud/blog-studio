@@ -167,6 +167,33 @@ const signIn = () => {
   store.serverSession = { access_token: 'my-access', refresh_token: 'my-refresh', expires_at: 1900000000, user: USER };
 };
 
+// ── 가입은 했지만 아직 허락 목록에 없는 상태 ──
+
+test('허락 대기: 허락 목록에 없으면 기다리는 중이라고 적어 두고, 허락되면 지운다', async () => {
+  signIn();
+  assert.equal(await session.isWaitingForAccess(), false);
+
+  // 묶음도 안 보이고 허락 목록에도 없다
+  responses.push(json(200, []), json(200, []));
+  assert.equal((await session.syncPack()).status, 'not-allowed');
+  assert.equal(await session.isWaitingForAccess(), true, '화면이 "허락을 기다리는 중"을 보여 줄 수 있다');
+
+  // 주인이 허락 목록에 넣었다 (서버에 묶음은 아직 없다)
+  responses.push(json(200, []), json(200, [{ user_id: USER.id }]));
+  assert.equal((await session.syncPack()).status, 'not-uploaded');
+  assert.equal(await session.isWaitingForAccess(), false);
+});
+
+test('허락 대기: 로그아웃하면 기다리는 중이라는 표시도 지운다', async () => {
+  signIn();
+  responses.push(json(200, []), json(200, []));
+  await session.syncPack();
+  assert.equal(await session.isWaitingForAccess(), true);
+  responses.push(new Response(null, { status: 204 }));
+  await session.logout();
+  assert.equal(await session.isWaitingForAccess(), false);
+});
+
 test('공용 키: 로그인하지 않았으면 서버에 묻지 않는다', async () => {
   assert.equal(await session.syncSharedKeys(), 'signed-out');
   assert.equal(calls.length, 0);

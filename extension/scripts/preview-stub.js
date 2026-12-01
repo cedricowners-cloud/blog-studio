@@ -138,8 +138,10 @@
     if (pathname === '/auth/v1/token') return reply(200, token());
     if (pathname === '/auth/v1/logout') return reply(204, null);
     // 메일로 로그인: 진짜 메일은 보내지 않는다. 시험용 코드는 PREVIEW_CODE, 시험용 링크는 token=preview-hash 다.
+    // 진짜 서버처럼 어떤 이메일이든 보낸 것으로 답한다 (처음 쓰는 이메일이면 가입). ?server=closed 는 새 가입을 막아 둔 서버를 흉내 낸다.
     if (pathname === '/auth/v1/otp') {
-      return JSON.parse(init.body).email === PREVIEW_LOGIN.email ? reply(200, {}) : reply(422, { error_code: 'otp_disabled' });
+      const known = JSON.parse(init.body).email === PREVIEW_LOGIN.email;
+      return known || params.get('server') !== 'closed' ? reply(200, {}) : reply(422, { error_code: 'signup_disabled' });
     }
     if (pathname === '/auth/v1/verify') {
       const body = JSON.parse(init.body);

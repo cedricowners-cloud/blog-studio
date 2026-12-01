@@ -172,19 +172,36 @@ test('서버: 묶음이 안 보이면 왜 그런지 알아본다', async () => {
 
 // ───────────── 메일로 로그인, 비밀번호 정하기 ─────────────
 
-test('서버: 로그인 메일을 요청한다 (새 계정은 만들지 않는다)', async () => {
+test('서버: 로그인 메일을 요청한다 (처음 쓰는 이메일이면 가입도 된다)', async () => {
   const { cfg, calls } = fakeServer([json(200, {})]);
   await requestLoginEmail(cfg, ' me@example.com ');
   const call = calls[0] as Call;
   assert.equal(call.url, 'https://example.supabase.co/auth/v1/otp');
   assert.equal(call.method, 'POST');
   assert.equal(call.headers.apikey, 'public-key');
-  assert.deepEqual(call.body, { email: 'me@example.com', create_user: false });
+  // 웹의 "매직 링크 받기"와 같다. 계정이 없으면 서버가 만들고 가입 확인 메일을 보낸다.
+  assert.deepEqual(call.body, { email: 'me@example.com', create_user: true });
 
   const limited = fakeServer([json(429, { error_code: 'over_email_send_rate_limit' })]);
   await assert.rejects(() => requestLoginEmail(limited.cfg, 'me@example.com'), (err: unknown) => err instanceof ServerError && err.kind === 'rate');
-  const unknown = fakeServer([json(422, { error_code: 'otp_disabled', msg: 'Signups not allowed for otp' })]);
-  await assert.rejects(() => requestLoginEmail(unknown.cfg, 'nobody@example.com'), (err: unknown) => err instanceof ServerError && err.kind === 'credentials');
+  // 서버에서 새 가입을 막아 둔 경우: 무엇을 해야 하는지 알려 준다
+  for (const code of ['signup_disabled', 'otp_disabled']) {
+    const closed = fakeServer([json(422, { error_code: code, msg: 'Signups not allowed' })]);
+    await assert.rejects(
+      () => requestLoginEmail(closed.cfg, 'nobody@example.com'),
+      (err: unknown) => err instanceof ServerError && err.kind === 'credentials' && err.message.includes('새 가입을 받지 않아요'),
+    );
+  }
+  const blocked = fakeServer([json(400, { error_code: 'email_address_not_authorized', msg: 'Email address not authorized' })]);
+  await assert.rejects(
+    () => requestLoginEmail(blocked.cfg, 'me@example.com'),
+    (err: unknown) => err instanceof ServerError && err.kind === 'other' && err.message.includes('주인에게'),
+  );
+  const badAddress = fakeServer([json(400, { error_code: 'email_address_invalid', msg: 'Email address is invalid' })]);
+  await assert.rejects(
+    () => requestLoginEmail(badAddress.cfg, 'not-an-email'),
+    (err: unknown) => err instanceof ServerError && err.kind === 'credentials' && err.message.includes('주소를 맞게'),
+  );
   const untouched = fakeServer([]);
   await assert.rejects(() => requestLoginEmail(untouched.cfg, '  '), (err: unknown) => err instanceof ServerError && err.kind === 'credentials');
   assert.equal(untouched.calls.length, 0);

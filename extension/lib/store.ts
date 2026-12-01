@@ -41,6 +41,7 @@ const KEYS = {
   packSource: 'promptPackSource',
   loginNote: 'serverLoginNote',
   pendingLogin: 'serverPendingLogin',
+  accessWaiting: 'serverAccessWaiting',
 } as const;
 
 async function read<T>(key: string, fallback: T): Promise<T> {

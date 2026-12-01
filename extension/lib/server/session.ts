@@ -28,6 +28,7 @@ const SOURCE_KEY = 'promptPackSource';
 const EMAIL_KEY = 'serverLastEmail';
 const PENDING_KEY = 'serverPendingLogin';
 const NOTE_KEY = 'serverLoginNote';
+const WAITING_KEY = 'serverAccessWaiting';
 // 네이버 키는 lib/store.ts 가 다루는 것과 같은 자리다. 서버에서 받은 것인지 직접 넣은 것인지 같이 적어 둔다.
 const NAVER_KEY = 'naverKeys';
 const NAVER_SOURCE_KEY = 'naverKeysSource';
@@ -65,6 +66,15 @@ export async function takeLoginNote(): Promise<LoginNote | null> {
 
 const leaveNote = (ok: boolean, text: string) =>
   browser.storage.local.set({ [NOTE_KEY]: { ok, text, at: new Date().toISOString() } satisfies LoginNote });
+
+/**
+ * 가입과 로그인은 됐지만, 아직 허락 목록에 없어서 프롬프트를 받지 못하는 상태인지.
+ * syncPack 이 서버에 물어본 결과를 적어 둔다. 배경 코드가 물어본 결과도 화면이 알 수 있게 저장소에 둔다.
+ */
+export async function isWaitingForAccess(): Promise<boolean> {
+  const got = await browser.storage.local.get(WAITING_KEY);
+  return got[WAITING_KEY] === true;
+}
 
 /** 지금 쓰는 묶음이 어디서 왔는지 */
 export interface PackSource {
@@ -190,7 +200,7 @@ export async function changePassword(password: string): Promise<void> {
 export async function logout(): Promise<void> {
   const session = await loadSession();
   if (session) await signOut(SERVER, session);
-  await browser.storage.local.remove([SESSION_KEY, PENDING_KEY]);
+  await browser.storage.local.remove([SESSION_KEY, PENDING_KEY, WAITING_KEY]);
   await dropServerPack();
   await dropServerNaverKeys();
 }
@@ -206,7 +216,7 @@ export async function freshSession(): Promise<Session | null> {
     return next;
   } catch (err) {
     if (err instanceof ServerError && err.kind === 'expired') {
-      await browser.storage.local.remove(SESSION_KEY);
+      await browser.storage.local.remove([SESSION_KEY, WAITING_KEY]);
       await dropServerPack();
       await dropServerNaverKeys();
       return null;
@@ -234,8 +244,11 @@ export async function syncPack(): Promise<SyncResult> {
   const fetched = await fetchPack(SERVER, session);
   if (fetched.status === 'not-allowed') {
     await dropServerPack();
+    await browser.storage.local.set({ [WAITING_KEY]: true });
     return { status: 'not-allowed', detail: '' };
   }
+  // 허락 목록에 있다. 기다리는 중이라는 표시를 지운다.
+  await browser.storage.local.remove(WAITING_KEY);
   if (fetched.status === 'not-uploaded') return { status: 'not-uploaded', detail: '' };
 
   const check = validatePack(fetched.row.pack);

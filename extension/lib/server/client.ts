@@ -100,23 +100,35 @@ export async function signIn(cfg: ServerConfig, email: string, password: string,
 }
 
 /**
- * 로그인 메일을 보내 달라고 한다. 웹의 "메일 링크로 로그인"과 같은 메일이다.
+ * 로그인 메일을 보내 달라고 한다. 웹의 "매직 링크 받기"와 같은 메일이다.
  * 메일에는 로그인 링크가 오고, 메일 양식에 코드를 넣어 뒀으면 6자리 코드도 같이 온다.
- * 새 계정은 만들지 않는다. 이미 가입한 이메일에만 보낸다.
+ *
+ * 처음 쓰는 이메일이면 계정이 새로 만들어지고 가입 확인 메일이 간다. 그 메일의 링크를 눌러도 로그인된다.
+ * 서버는 두 경우에 같은 답을 준다 (어떤 이메일이 가입돼 있는지 알려 주지 않으려고). 그래서 여기서는 구별하지 못한다.
+ * 계정이 생겨도 허락 목록(prompt_access)에 없으면 프롬프트와 공용 키는 받지 못한다 (fetchPack).
  */
 export async function requestLoginEmail(cfg: ServerConfig, email: string): Promise<void> {
   if (!email.trim()) throw new ServerError('credentials', '이메일을 적어 주세요.');
   const res = await call(cfg, '/auth/v1/otp', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: email.trim(), create_user: false }),
+    body: JSON.stringify({ email: email.trim(), create_user: true }),
   });
   if (res.ok) return;
+  const data = await readJson(res);
+  const code = String(data.error_code ?? '');
   if (res.status === 429) {
     throw new ServerError('rate', '메일을 너무 자주 요청했어요. 1분쯤 뒤에 다시 해 주세요. 그래도 안 되면 한 시간쯤 뒤에 해 주세요.', 429);
   }
+  // 서버에서 새 가입을 막아 둔 경우. 이미 계정이 있는 사람은 이 답을 받지 않는다.
+  if (code === 'signup_disabled' || code === 'otp_disabled' || code === 'email_provider_disabled') {
+    throw new ServerError('credentials', '이 이메일로 된 계정이 없고, 서버가 지금 새 가입을 받지 않아요. 이 도구의 주인에게 계정을 만들어 달라고 해 주세요.', res.status);
+  }
+  if (code === 'email_address_not_authorized') {
+    throw new ServerError('other', '서버가 이 주소로는 메일을 보내지 못하게 돼 있어요. 이 도구의 주인에게 알려 주세요.', res.status);
+  }
   if (res.status >= 400 && res.status < 500) {
-    throw new ServerError('credentials', '이 이메일로는 로그인 메일을 보낼 수 없어요. blog_studio 웹에서 쓰는 이메일이 맞는지 확인해 주세요.', res.status);
+    throw new ServerError('credentials', '이 이메일로는 메일을 보낼 수 없어요. 주소를 맞게 적었는지 확인해 주세요.', res.status);
   }
   throw new ServerError('other', `메일을 보내지 못했어요 (${res.status}). 잠시 뒤에 다시 해 주세요.`, res.status);
 }

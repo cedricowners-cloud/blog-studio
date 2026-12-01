@@ -3,6 +3,7 @@ import { serverConfigured, WEB_URL } from '../../lib/server/config';
 import {
   changePassword,
   clearPackSource,
+  isWaitingForAccess,
   loadLastEmail,
   loadPackSource,
   loadPendingLogin,
@@ -24,8 +25,11 @@ import { errorText, guarded, h, setMessage, type Tone } from './dom';
 // blog_studio 웹과 같은 계정으로 로그인하면, 내 프롬프트를 서버에서 받아 온다.
 // 로그인하는 방법은 두 가지다.
 //   - 메일로: 로그인 메일을 받아 메일의 링크를 누른다. 웹에서 하던 것과 같다. 비밀번호가 필요 없다.
+//     처음 쓰는 이메일이면 이때 계정이 만들어진다 (가입). 따로 가입하는 화면은 없다.
 //     링크를 누르면 확장의 배경 코드(background.ts)가 그 탭에서 로그인 정보를 받아 간다.
 //     그게 안 될 때는 링크의 주소나 메일의 6자리 코드를 직접 적을 수 있다.
+// 가입만으로는 프롬프트를 받지 못한다. 이 도구의 주인이 허락 목록에 넣어 줘야 한다.
+// 그때까지는 "허락을 기다리는 중" 안내를 보여 준다 (accessBox).
 //   - 비밀번호로: 비밀번호를 아는 사람만. 로그인한 뒤에 이 카드에서 비밀번호를 새로 정할 수 있다.
 // 비밀번호는 요청에만 쓰고 저장하지 않는다. 서버를 쓸 수 없을 때는 묶음 파일로 불러올 수 있다.
 
@@ -38,7 +42,7 @@ function explainSync(result: SyncResult): { text: string; tone: Tone } {
     case 'same':
       return { text: '이미 가장 새 프롬프트예요.', tone: 'ok' };
     case 'not-allowed':
-      return { text: '이 계정은 프롬프트를 받을 수 있는 사람 목록에 없어요. 이 도구의 주인에게 넣어 달라고 해 주세요.', tone: 'warn' };
+      return { text: '로그인은 됐지만, 아직 프롬프트를 받을 수 있는 사람 목록에 없어요. 위의 안내대로 이 도구의 주인에게 알려 주세요.', tone: 'warn' };
     case 'not-uploaded':
       return { text: '서버에 프롬프트가 아직 없어요. extension 폴더에서 npm run prompts:push 로 올려 주세요.', tone: 'warn' };
     case 'outdated':
@@ -55,9 +59,10 @@ export function createAccountCard(): HTMLElement {
   const configured = serverConfigured();
 
   const accountLine = h('p', { class: 'message' });
-  const email = h('input', { type: 'email', class: 'field', placeholder: 'blog_studio 웹에서 쓰는 이메일', autocomplete: 'username' });
-  // 메일로 로그인: 비밀번호가 없어도 된다
+  const email = h('input', { type: 'email', class: 'field', placeholder: '이메일', autocomplete: 'username' });
+  // 메일로 로그인: 비밀번호가 없어도 된다. 처음 쓰는 이메일이면 이 버튼으로 가입도 된다
   const mailButton = h('button', { type: 'button', class: 'primary' }, '메일로 로그인 링크 받기');
+  const signupHint = h('p', { class: 'hint small' }, '처음이면 이메일만 적고 이 버튼을 눌러 주세요. 그 주소로 계정이 만들어져요. 비밀번호는 없어도 돼요.');
   const waitingLine = h('p', { class: 'message' });
   // 링크를 눌러도 로그인되지 않을 때 쓰는 방법: 링크의 주소나 6자리 코드를 직접 적는다
   const codeInput = h('input', { type: 'text', class: 'field', placeholder: '메일의 링크 주소 (또는 6자리 코드)', autocomplete: 'off', spellcheck: 'false' });
@@ -74,6 +79,7 @@ export function createAccountCard(): HTMLElement {
   const loginForm = h('div', null,
     email,
     h('div', { class: 'buttons' }, mailButton),
+    signupHint,
     waitingLine,
     codeBox,
     h('details', { class: 'more' },
@@ -104,6 +110,16 @@ export function createAccountCard(): HTMLElement {
   const packLine = h('p', { class: 'message' });
   const message = h('p', { class: 'message' });
 
+  // 가입과 로그인은 됐지만 아직 허락 목록에 없을 때 보여 주는 안내
+  const accessEmail = h('b', null, '');
+  const accessBox = h('div', { class: 'notice' },
+    h('p', { class: 'message warn' }, '가입은 끝났어요. 이제 허락을 기다리는 중이에요.'),
+    h('p', { class: 'hint small' }, '프롬프트는 이 도구의 주인이 허락한 사람만 받을 수 있어요.'),
+    h('p', { class: 'hint small' }, '1. 주인에게 이 이메일을 알려 주세요: ', accessEmail),
+    h('p', { class: 'hint small' }, '2. 허락받은 뒤 아래의 [프롬프트 새로 받기]를 눌러 주세요.'),
+  );
+  accessBox.hidden = true;
+
   // 파일로 불러오기 (서버를 쓸 수 없을 때)
   const fileInput = h('input', { type: 'file', accept: '.json,application/json' });
   fileInput.hidden = true;
@@ -128,7 +144,7 @@ export function createAccountCard(): HTMLElement {
       setMessage(
         waitingLine,
         WEB_URL
-          ? `메일의 링크를 기다리는 중이에요. 이 크롬에서 메일의 링크를 누르면 여기에 로그인돼요. (보낸 주소: ${pending.email})`
+          ? `메일의 링크를 기다리는 중이에요. 이 크롬에서 메일의 링크를 누르면 여기에 로그인돼요. 다른 컴퓨터나 휴대폰에서 누르면 여기에는 로그인되지 않아요. (보낸 주소: ${pending.email})`
           : '메일을 보냈어요. 아래 "링크를 눌러도 로그인되지 않을 때"에 링크의 주소를 붙여넣어 주세요.',
         'warn',
       );
@@ -143,6 +159,9 @@ export function createAccountCard(): HTMLElement {
 
     const pack = await loadPack();
     const source = await loadPackSource();
+    const waiting = !!session && !pack && (await isWaitingForAccess());
+    accessBox.hidden = !waiting;
+    accessEmail.textContent = session?.user.email ?? '';
     if (pack) {
       const where =
         source?.from === 'server'
@@ -154,7 +173,7 @@ export function createAccountCard(): HTMLElement {
     } else if (await hasOutdatedPack()) {
       setMessage(packLine, '저장된 프롬프트가 예전 것이라 쓸 수 없어요. 로그인해서 새로 받거나, 새로 만든 묶음 파일을 불러와 주세요.', 'warn');
     } else {
-      setMessage(packLine, session ? '프롬프트가 아직 없어요.' : '프롬프트가 아직 없어요. 로그인하면 받아 와요.', 'warn');
+      setMessage(packLine, waiting ? '' : session ? '프롬프트가 아직 없어요.' : '프롬프트가 아직 없어요. 로그인하면 받아 와요.', 'warn');
     }
     removeButton.hidden = !pack && !(await hasOutdatedPack());
   }
@@ -202,8 +221,8 @@ export function createAccountCard(): HTMLElement {
       codeInput.value = '';
       say(
         WEB_URL
-          ? '로그인 메일을 보냈어요. 이 크롬에서 메일을 열고 링크를 눌러 주세요. 누르면 여기에 자동으로 로그인돼요. 메일은 1분에 한 번만 보낼 수 있어요.'
-          : '로그인 메일을 보냈어요. 메일은 1분에 한 번만 보낼 수 있어요.',
+          ? '메일을 보냈어요. 이 크롬에서 메일을 열고 링크를 눌러 주세요. 누르면 여기에 자동으로 로그인돼요. 처음 쓰는 이메일이면 가입 확인 메일이 와요. 메일은 1분에 한 번만 보낼 수 있어요.'
+          : '메일을 보냈어요. 처음 쓰는 이메일이면 가입 확인 메일이 와요. 메일은 1분에 한 번만 보낼 수 있어요.',
         'ok',
       );
       await draw();
@@ -296,7 +315,7 @@ export function createAccountCard(): HTMLElement {
     }),
   );
 
-  onStoreChange(['pack', 'session', 'packSource', 'loginNote', 'pendingLogin'], () => void draw());
+  onStoreChange(['pack', 'session', 'packSource', 'loginNote', 'pendingLogin', 'accessWaiting'], () => void draw());
   void (async () => {
     email.value = await loadLastEmail();
     await draw();
@@ -317,6 +336,7 @@ export function createAccountCard(): HTMLElement {
     ),
     accountLine,
     loginForm,
+    accessBox,
     sessionButtons,
     packLine,
     message,
