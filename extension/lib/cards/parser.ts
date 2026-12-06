@@ -1,6 +1,7 @@
 // 블로그 본문을 카드 내용으로 바꾼다: 표지 한 장 + 소제목마다 한 장.
 // 웹의 web/lib/cards-parser.ts 를 옮긴 것이다. 규칙으로 만드는 부분의 결과가 웹과 같은지는 tests/parity.test.ts 가 확인한다.
 // 다른 점: AI 호출을 여기서 하지 않는다. 다듬기 프롬프트를 만들고, AI의 답을 카드에 반영하는 일만 한다.
+import { mergeBrokenSentences } from '../blocks/layout.ts';
 import { fill, type PromptPack } from '../prompts/pack.ts';
 
 const H2_SPLIT = /\[h2\]([\s\S]*?)\[\/h2\]/g;
@@ -264,21 +265,70 @@ export function applyRewrites(cards: Card[], rewrites: Rewrites): Card[] {
 
 // ───────── 블로그용 ─────────
 
+/** 카드 한 장에 넣는 글자 수의 어림 한도 (핵심 문장 + 설명). 넘으면 설명을 줄인다 */
+const CARD_TEXT_BUDGET = 190;
+const CARD_BODY_LIMIT = 140;
+/** 소제목이 없는 글에서, 표지의 아래 글로 쓸 수 있는 첫 문장의 길이 */
+const COVER_SENTENCE_LIMIT = 45;
+
+/**
+ * 소제목 덩어리에서 카드의 문구를 고른다. 문장을 가운데에서 자르지 않고, 문장째로 넣거나 뺀다.
+ *   핵심 문장: 첫 문장을 그대로 쓴다.
+ *   설명: 그다음 문장을 두 개까지, 카드에 들어갈 만큼만 쓴다. 들어가지 않으면 비운다.
+ */
+export function wholeSentenceText(section: ParsedSection): { lead: string; body_text: string } {
+  // 웹과 같은 규칙은 마침표마다 자른다. 날짜("2026. 12. 31.")처럼 문장 가운데에서 잘린 조각은 다시 잇는다.
+  const sentences = mergeBrokenSentences(section.sentences);
+  const lead = sentences[0] ?? '';
+  const budget = Math.max(0, Math.min(CARD_BODY_LIMIT, CARD_TEXT_BUDGET - lead.length));
+  const picked: string[] = [];
+  for (const sentence of sentences.slice(1, 3)) {
+    const next = [...picked, sentence].join(' ');
+    if (next.length > budget) break;
+    picked.push(sentence);
+  }
+  return { lead, body_text: picked.join(' ') };
+}
+
 /**
  * 블로그 글 안에 넣을 카드만 고른다: 표지와 내용 카드.
  * 키워드 정리 카드와 마무리 카드("블로그에서 확인하세요")는 카드뉴스용이라 글 안에서는 뺀다.
  * 소제목이 없는 글은 표지만 남긴다 (문단마다 카드를 넣으면 글이 카드로 뒤덮인다).
+ *
+ * 규칙으로 만든 문구(buildCards)는 60자, 140자에서 자르고 "…"을 붙인다. 블로그용 카드에서는
+ * 잘린 문구를 문장째로 고른 문구로 바꾼다. AI가 다듬은 문구와 사람이 고친 문구는 건드리지 않는다
+ * (규칙이 만든 글자와 똑같을 때만 바꾼다).
  */
 export function blogCards(built: BuiltCards, shape: BodyShape, includeCover: boolean): Card[] {
+  const first = built.usedSections[0];
+  let n = 0;
   return built.cards
+    .map((card): Card => {
+      if (card.type === 'cover') {
+        if (!first || card.sub_title !== truncate(first.heading, 30)) return card;
+        if (shape !== 'paragraphs') return { ...card, sub_title: stripMarkup(first.heading) };
+        // 소제목이 없는 글의 "소제목"은 첫 문장을 40자에서 자른 것이다. 짧은 문장이면 그대로 쓰고, 길면 비운다.
+        const sentence = (first.sentences[0] ?? '').trim();
+        return { ...card, sub_title: sentence.length <= COVER_SENTENCE_LIMIT ? sentence : '' };
+      }
+      if (card.type !== 'content') return card;
+      const section = built.usedSections[n];
+      n += 1;
+      if (!section) return card;
+      const whole = wholeSentenceText(section);
+      const ruleLead = truncate(section.sentences[0] ?? '', 60);
+      const ruleBody = truncate(section.sentences.slice(1, 3).join(' ') || (section.sentences[0] ?? ''), 140);
+      const lead = card.lead === ruleLead ? whole.lead : card.lead;
+      const body = card.body_text === ruleBody ? whole.body_text : card.body_text;
+      // 소제목 아래에 문장이 하나뿐이면 핵심 문장과 설명이 같은 문장이 된다.
+      // 카드에 같은 말이 두 번 찍히지 않게 설명을 비운다.
+      return { ...card, lead, body_text: body.trim() === lead.trim() ? '' : body };
+    })
     .filter((card) => {
       if (card.type === 'cover') return includeCover;
       if (card.type === 'content') return shape !== 'paragraphs';
       return false;
-    })
-    // 소제목 아래에 문장이 하나뿐이면 핵심 문장과 설명이 같은 문장이 된다.
-    // 카드에 같은 말이 두 번 찍히지 않게 설명을 비운다.
-    .map((card) => (card.type === 'content' && card.body_text.trim() === card.lead.trim() ? { ...card, body_text: '' } : card));
+    });
 }
 
 /** 글에서 숫자만 뽑는다. 쉼표는 뗀다 ("5,000" → "5000") */

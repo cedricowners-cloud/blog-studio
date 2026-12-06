@@ -35,8 +35,11 @@ export function blocksToHtml(blocks: Block[], palette: Palette): string {
     .map((block) => {
       switch (block.kind) {
         case 'heading': {
-          const size = block.level === 2 ? 24 : 19;
-          return `<p><b><span style="font-size:${size}px">${escapeHtml(block.text)}</span></b></p>`;
+          // 인용구에 넣는 소제목은 한 단계 작게 쓴다 (lib/editor/build.ts 와 같다).
+          const size = block.quote ? 19 : block.level === 2 ? 24 : 19;
+          const color = block.tone ? `;color:${palette[block.tone]}` : '';
+          const text = `<b><span style="font-size:${size}px${color}">${escapeHtml(block.text)}</span></b>`;
+          return block.quote ? `<blockquote>${text}</blockquote>` : `<p>${text}</p>`;
         }
         case 'paragraph': {
           const align = block.align && block.align !== 'left' ? ` style="text-align:${block.align}"` : '';

@@ -4,8 +4,12 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { countDecor, decorateBlocks, DEFAULT_DECOR, PLAIN_DECOR, QUOTE_STYLE_COUNT, resolveDecor } from '../lib/blocks/decorate.ts';
+import { isLineBreakMode, layoutBlocks, mergeBrokenSentences, sentenceRanges, splitRuns } from '../lib/blocks/layout.ts';
 import { parseInline, parseMarkup } from '../lib/blocks/parse-markup.ts';
-import { buildComponents, flattenText } from '../lib/editor/build.ts';
+import type { Block } from '../lib/blocks/types.ts';
+import { blocksToHtml, blocksToText } from '../lib/clipboard.ts';
+import { buildComponents, flattenText, QUOTE_LAYOUTS } from '../lib/editor/build.ts';
 import { contrastRatio, DEFAULT_PALETTE, normalizeHex, readableOnWhite, resolvePalette } from '../lib/color.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -211,4 +215,207 @@ test('색 도우미', () => {
   assert.equal(readableOnWhite(DEFAULT_PALETTE.positive).ok, true);
   assert.equal(readableOnWhite(DEFAULT_PALETTE.negative).ok, true);
   assert.equal(readableOnWhite('#ffe600').ok, false, '밝은 노랑은 글자색으로 읽기 어렵다');
+});
+
+// ───────── 줄 나누기 (lib/blocks/layout.ts) ─────────
+
+const textsOf = (blocks: Block[]): string[] =>
+  blocks.map((b) => (b.kind === 'paragraph' ? b.runs.map((r) => r.text).join('') : b.kind === 'heading' ? `# ${b.text}` : `<${b.kind}>`));
+
+test('줄 나누기: 문장이 끝나는 자리만 찾는다', () => {
+  const cut = (text: string) => sentenceRanges(text).map(([a, b]) => text.slice(a, b));
+  assert.deepEqual(cut('첫 문장입니다. 둘째 문장이에요! 셋째인가요? 넷째.'), ['첫 문장입니다.', '둘째 문장이에요!', '셋째인가요?', '넷째.']);
+  // 숫자 뒤의 마침표, 소수점, 날짜는 문장의 끝이 아니다
+  assert.deepEqual(cut('금리는 2.5%입니다. 기한은 2026. 3. 31. 까지입니다.'), ['금리는 2.5%입니다.', '기한은 2026. 3. 31. 까지입니다.']);
+  // 짧은 영어 낱말과 글자 하나 뒤의 마침표
+  assert.deepEqual(cut('A vs. B 를 견줍니다. 네. 맞습니다.'), ['A vs. B 를 견줍니다.', '네. 맞습니다.']);
+  // 말줄임표에서는 나누지 않는다
+  assert.deepEqual(cut('그런데... 정말일까요? 확인해 봤습니다.'), ['그런데... 정말일까요?', '확인해 봤습니다.']);
+  // 괄호와 따옴표 안에서는 나누지 않는다
+  assert.deepEqual(cut('조건이 있습니다 (업력 7년 미만. 일부 업종 제외) 꼭 보세요. 끝.'), ['조건이 있습니다 (업력 7년 미만. 일부 업종 제외) 꼭 보세요.', '끝.']);
+  assert.deepEqual(cut('"우리도 될까요?" 이런 질문을 받습니다. 답은 이렇습니다.'), ['"우리도 될까요?" 이런 질문을 받습니다.', '답은 이렇습니다.']);
+  assert.deepEqual(cut('“좋아요.” 라고 했습니다. 그래서 진행했습니다.'), ['“좋아요.” 라고 했습니다.', '그래서 진행했습니다.']);
+  // 빈칸 없이 붙은 마침표, 문장이 하나뿐인 글
+  assert.deepEqual(cut('주소는 example.com입니다'), ['주소는 example.com입니다']);
+  assert.deepEqual(cut('  한 문장뿐입니다.  '), ['한 문장뿐입니다.']);
+  // 마침표마다 잘라 놓은 조각을 다시 잇는다. 마침표 없이 끝난 조각(줄바꿈으로 나뉜 것)은 그대로 둔다
+  assert.deepEqual(
+    mergeBrokenSentences(['기한은 2026.', '12.', '31.', '까지입니다.', '목록의 한 줄', ' 다음 문장입니다. ', '', 'A vs.', 'B 입니다.', '끝이 잘린 3.']),
+    ['기한은 2026. 12. 31. 까지입니다.', '목록의 한 줄', '다음 문장입니다.', 'A vs. B 입니다.', '끝이 잘린 3.'],
+  );
+});
+
+test('줄 나누기: 문단을 문장마다 한 줄로 나누고, 꾸밈은 그대로 따라간다', () => {
+  const runs = parseInline('첫 문장은 [bold]굵게 시작해서. 둘째 문장까지[/bold] 이어집니다. [pos]셋째[/pos]입니다.');
+  assert.deepEqual(splitRuns(runs), [
+    [{ text: '첫 문장은 ' }, { text: '굵게 시작해서.', bold: true }],
+    [{ text: '둘째 문장까지', bold: true }, { text: ' 이어집니다.' }],
+    [{ text: '셋째', tone: 'positive' }, { text: '입니다.' }],
+  ]);
+  // 목록과 번호로 시작하는 줄은 나누지 않는다
+  for (const line of ['- 서류를 챙깁니다. 미리 준비하세요.', '1. 신청합니다. 그리고 기다립니다.', '✅ 업력 7년 미만. 매출 조건 없음.', 'Q. 누가 받나요? 소상공인입니다.']) {
+    assert.equal(splitRuns(parseInline(line)).length, 1, line);
+  }
+});
+
+test('줄 나누기: 나눈 문단과 소제목의 앞뒤를 한 줄 띄고, 글자는 바꾸지 않는다', () => {
+  const body = [
+    '도입 문장입니다. 둘째 문장입니다.',
+    '[h2]소제목[/h2]',
+    '첫째입니다. 둘입니다. 셋입니다. 넷입니다. 다섯입니다.',
+    '한 문장뿐인 문단입니다.',
+    '[IMG: 사진 - 설명]',
+    '',
+    '',
+    '끝 문단입니다. 정말 끝입니다.',
+    '[quote]인용은 그대로. 나누지 않습니다.[/quote]',
+  ].join('\n');
+  const before = parseMarkup(body).blocks;
+  const after = layoutBlocks(before);
+  assert.deepEqual(textsOf(after), [
+    '도입 문장입니다.',
+    '둘째 문장입니다.',
+    '',
+    '# 소제목',
+    '',
+    // 다섯 문장은 3줄 + 2줄로 묶는다
+    '첫째입니다.',
+    '둘입니다.',
+    '셋입니다.',
+    '',
+    '넷입니다.',
+    '다섯입니다.',
+    '',
+    '한 문장뿐인 문단입니다.',
+    '<image>',
+    '',
+    '',
+    '끝 문단입니다.',
+    '정말 끝입니다.',
+    '',
+    '<quote>',
+  ]);
+  // 글자는 그대로다: 빈칸과 줄만 다르다
+  const letters = (blocks: Block[]) => textsOf(blocks).join('').replace(/\s/g, '');
+  assert.equal(letters(after), letters(before));
+  // 이미지 자리, 인용구는 건드리지 않는다
+  assert.deepEqual(after.filter((b) => b.kind === 'image' || b.kind === 'quote'), before.filter((b) => b.kind === 'image' || b.kind === 'quote'));
+  // 이미 나눠 놓은 글에 다시 해도 같다
+  assert.deepEqual(layoutBlocks(after), after);
+  // "그대로 넣기"를 고르면 아무것도 바꾸지 않는다
+  assert.equal(layoutBlocks(before, 'keep'), before);
+  assert.equal(isLineBreakMode('sentence'), true);
+  assert.equal(isLineBreakMode('아무거나'), false);
+});
+
+test('줄 나누기: 문장이 많으면 두세 줄씩 묶는다', () => {
+  const count = (n: number) => {
+    const body = Array.from({ length: n }, (_, i) => `${'가나다라마바사'[i]}번째 문장입니다.`).join(' ');
+    const lines = textsOf(layoutBlocks(parseMarkup(body).blocks));
+    return lines.join('\n').split('\n\n').map((group) => group.split('\n').length);
+  };
+  assert.deepEqual(count(2), [2]);
+  assert.deepEqual(count(3), [3]);
+  assert.deepEqual(count(4), [2, 2]);
+  assert.deepEqual(count(5), [3, 2]);
+  assert.deepEqual(count(7), [3, 2, 2]);
+});
+
+const DECOR_BODY = [
+  '[h2]증여세 계산[/h2]',
+  '증여세는 **10년 동안 5천만 원**까지 공제됩니다.',
+  '기한을 넘기면 [neg]가산세[/neg]가 붙고, [pos]미리 신고하면[/pos] 줄어듭니다.',
+  '[h3]준비할 서류[/h3]',
+  '[quote]결론은 [bold]미리 준비[/bold]입니다.[/quote]',
+  '| 구분 | 내용 |',
+  '|---|---|',
+  '| 기한 | 3개월 |',
+].join('\n');
+
+test('꾸밈: 큰 소제목을 인용구에 넣고, 소제목과 굵은 글자에 브랜드 색을 입힌다', () => {
+  const written = parseMarkup(DECOR_BODY).blocks;
+  const blocks = decorateBlocks(written, DEFAULT_DECOR);
+  assert.equal(QUOTE_STYLE_COUNT, QUOTE_LAYOUTS.length);
+  assert.deepEqual(blocks[0], { kind: 'heading', level: 2, text: '증여세 계산', quote: 2, tone: 'positive' });
+  // 작은 소제목은 인용구에 넣지 않고 색만 입힌다
+  assert.deepEqual(blocks.find((b) => b.kind === 'heading' && b.level === 3), { kind: 'heading', level: 3, text: '준비할 서류', tone: 'positive' });
+
+  const runs = blocks.flatMap((b) => (b.kind === 'paragraph' || b.kind === 'quote' ? b.runs : []));
+  const tone = (text: string) => runs.find((r) => r.text === text)?.tone;
+  assert.equal(tone('10년 동안 5천만 원'), 'positive');
+  assert.equal(tone('미리 준비'), 'positive');
+  // 색 강조가 이미 있는 글자는 그대로 둔다
+  assert.equal(tone('가산세'), 'negative');
+  assert.equal(tone('미리 신고하면'), 'positive');
+  // 굵지 않은 글자에는 색을 입히지 않는다
+  assert.equal(tone('증여세는 '), undefined);
+  assert.deepEqual(countDecor(written, DEFAULT_DECOR), { quoted: 1, headings: 2, bold: 2 });
+
+  // 글자는 하나도 바뀌지 않는다. 받은 블록 목록도 바꾸지 않는다
+  assert.equal(blocksToText(blocks), blocksToText(written));
+  assert.deepEqual(written, parseMarkup(DECOR_BODY).blocks);
+  // 꾸미지 않는 설정이면 그대로다
+  assert.deepEqual(decorateBlocks(written, PLAIN_DECOR), written);
+  assert.deepEqual(countDecor(written, PLAIN_DECOR), { quoted: 0, headings: 0, bold: 0 });
+  // 하나씩 따로 켤 수 있다
+  const quoteOnly = decorateBlocks(written, { headingQuote: 5, headingColor: false, boldColor: false });
+  assert.deepEqual(quoteOnly[0], { kind: 'heading', level: 2, text: '증여세 계산', quote: 5 });
+  assert.deepEqual(quoteOnly.slice(1), written.slice(1));
+});
+
+test('꾸밈: 인용구에 넣은 소제목은 인용구 부품이 되고, 색은 설정의 색을 쓴다', () => {
+  const palette = { positive: '#0a7d4f', negative: '#cc0000', highlight: '#ffee99' };
+  const written = parseMarkup(DECOR_BODY).blocks;
+  const plain: any[] = buildComponents(written, palette);
+  const built: any[] = buildComponents(decorateBlocks(written, DEFAULT_DECOR), palette);
+
+  // 꾸미지 않으면 전과 같다: 소제목은 글 부품 안의 큰 굵은 글자다
+  assert.equal(plain[0]['@ctype'], 'text');
+  assert.deepEqual(plain[0].value[0].nodes[0].style, { fontSizeCode: 'fs24', bold: true, '@ctype': 'nodeStyle' });
+
+  // 꾸미면 소제목이 인용구 부품으로 따로 나온다. 모양은 본문의 인용구와 같다
+  assert.deepEqual(Object.keys(built[0]), ['layout', 'value', 'source', '@ctype']);
+  assert.equal(built[0]['@ctype'], 'quotation');
+  assert.equal(built[0].layout, 'quotation_line');
+  assert.equal(built[0].source, null);
+  assert.deepEqual(built[0].value[0].nodes, [
+    { value: '증여세 계산', style: { fontSizeCode: 'fs19', bold: true, fontColor: '#0a7d4f', '@ctype': 'nodeStyle' }, '@ctype': 'textNode' },
+  ]);
+  const bodyQuote = built.find((c) => c['@ctype'] === 'quotation' && c.layout === 'default');
+  assert.deepEqual(Object.keys(bodyQuote), Object.keys(built[0]));
+
+  // 굵은 글자에 색이 들어간다
+  const nodes: any[] = built.filter((c) => c['@ctype'] === 'text').flatMap((c) => c.value.flatMap((para: any) => para.nodes));
+  assert.deepEqual(nodes.find((n) => n.value === '10년 동안 5천만 원').style, { bold: true, fontColor: '#0a7d4f', '@ctype': 'nodeStyle' });
+  assert.deepEqual(nodes.find((n) => n.value === '가산세').style, { bold: true, fontColor: '#cc0000', '@ctype': 'nodeStyle' });
+  // 작은 소제목은 글 부품 안에 남고, 색만 들어간다
+  assert.deepEqual(nodes.find((n) => n.value === '준비할 서류').style, { fontSizeCode: 'fs19', bold: true, fontColor: '#0a7d4f', '@ctype': 'nodeStyle' });
+
+  // 넣는 글자는 꾸미기 전과 같다 (넣은 뒤 다시 읽어 견줄 때 쓰는 값)
+  assert.equal(flattenText(built), flattenText(plain));
+
+  // 복사하기도 같은 모양으로 나온다
+  const html = blocksToHtml(decorateBlocks(written, DEFAULT_DECOR), palette);
+  assert.ok(html.startsWith('<blockquote><b><span style="font-size:19px;color:#0a7d4f">증여세 계산</span></b></blockquote>'));
+  assert.ok(html.includes('<p><b><span style="font-size:19px;color:#0a7d4f">준비할 서류</span></b></p>'));
+  assert.ok(html.includes('<b><span style="color:#0a7d4f">10년 동안 5천만 원</span></b>'));
+  assert.ok(blocksToHtml(written, palette).startsWith('<p><b><span style="font-size:24px">증여세 계산</span></b></p>'));
+});
+
+test('꾸밈: 줄 나누기와 같이 써도 소제목의 앞뒤를 띈다', () => {
+  const body = '[h2]하나[/h2]\n첫 문장입니다. **둘째** 문장입니다.\n[h2]둘[/h2]\n끝입니다.';
+  const blocks = decorateBlocks(layoutBlocks(parseMarkup(body).blocks), DEFAULT_DECOR);
+  const shape = blocks.map((b) => (b.kind === 'heading' ? (b.quote ? 'Q' : 'H') : b.kind === 'paragraph' ? (b.runs.length ? 'p' : '_') : '?')).join('');
+  assert.equal(shape, 'Q_pp_Q_p');
+  const built: any[] = buildComponents(blocks, DEFAULT_PALETTE);
+  assert.deepEqual(built.map((c) => c['@ctype']), ['quotation', 'text', 'quotation', 'text']);
+});
+
+test('꾸밈: 저장된 값이 이상하면 기본값을 쓴다', () => {
+  assert.deepEqual(resolveDecor(undefined), DEFAULT_DECOR);
+  assert.deepEqual(resolveDecor('x'), DEFAULT_DECOR);
+  assert.deepEqual(resolveDecor({ headingQuote: 9, headingColor: 'yes', boldColor: null }), DEFAULT_DECOR);
+  assert.deepEqual(resolveDecor({ headingQuote: 1.5 }), DEFAULT_DECOR);
+  assert.deepEqual(resolveDecor({ headingQuote: 0, headingColor: false, boldColor: false }), PLAIN_DECOR);
+  assert.deepEqual(resolveDecor({ headingQuote: 6, boldColor: false }), { headingQuote: 6, headingColor: true, boldColor: false });
 });

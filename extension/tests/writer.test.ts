@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ChatMessage, LLMResult } from '../lib/llm/client.ts';
-import { fill, validatePack } from '../lib/prompts/pack.ts';
+import { parseMarkup } from '../lib/blocks/parse-markup.ts';
+import { fill, validatePack, type PromptPack } from '../lib/prompts/pack.ts';
 import {
   advance,
   createRun,
@@ -16,6 +17,7 @@ import {
   startStep,
   stepsOf,
 } from '../lib/seo/engine.ts';
+import { buildFullPrompt, buildWritePrompt, hasBodyFormat } from '../lib/writer/prompt-builder.ts';
 import { run } from '../lib/writer/retry-loop.ts';
 import type { BlogGenerationInput } from '../lib/writer/types.ts';
 import { buildPack } from '../scripts/build-prompt-pack.ts';
@@ -67,6 +69,83 @@ test('묶음: 만든 묶음은 형식에 맞고, 틀린 파일은 걸러 낸다'
 
 test('묶음: 자리 채우기는 값 안의 {{ }} 를 다시 바꾸지 않는다', () => {
   assert.equal(fill('{{a}} / {{b}} / {{없는것}}', { a: '{{b}}', b: '$& $1' }), '{{b}} / $& $1 / {{없는것}}');
+});
+
+/** 본문 서식 안내가 없는 예전 묶음 */
+const oldPack = (): PromptPack => {
+  const copy = JSON.parse(JSON.stringify(pack)) as PromptPack;
+  delete (copy.glue as Record<string, string>)['format.body'];
+  return copy;
+};
+
+test('본문 서식 안내: 웹과 같은 프롬프트 뒤에 붙는다. 예전 묶음에서는 붙지 않는다', () => {
+  const guide = (pack.glue as Record<string, string>)['format.body'] as string;
+  assert.ok(guide.length > 0);
+  assert.equal(hasBodyFormat(pack), true);
+  assert.equal(buildWritePrompt(pack, input), `${buildFullPrompt(pack, input)}\n\n${guide}`);
+
+  const old = oldPack();
+  assert.equal(validatePack(JSON.parse(JSON.stringify(old))).ok, true);
+  assert.equal(hasBodyFormat(old), false);
+  assert.equal(buildWritePrompt(old, input), buildFullPrompt(old, input));
+});
+
+test('본문 서식 안내: 안내에 적은 표시는 채우기가 모두 알아본다', () => {
+  const guide = (pack.glue as Record<string, string>)['format.body'] as string;
+  // 안내에 나오는 대괄호 표시의 이름들
+  const names = [...new Set([...guide.matchAll(/\[\/?([a-z][a-z0-9]*)\]/g)].map((m) => m[1] as string))].sort();
+  assert.deepEqual(names, ['bold', 'h2', 'h3', 'hr', 'mark', 'neg', 'pos', 'quote']);
+  for (const name of names) {
+    const line = name === 'hr' ? '[hr]' : `[${name}]글[/${name}]`;
+    const parsed = parseMarkup(line);
+    assert.deepEqual(parsed.warnings, [], `[${name}] 을 읽다가 경고가 났다`);
+    assert.ok(!JSON.stringify(parsed.blocks).includes('['.concat(name)), `[${name}] 이 글자로 남았다`);
+  }
+
+  // 안내대로 쓴 글은 뜻대로 읽힌다
+  const body = [
+    '[h2]증여세 계산[/h2]',
+    '',
+    '증여세는 [pos]10년 동안 5천만 원[/pos]까지 공제됩니다.',
+    '기한을 넘기면 [neg]가산세[/neg]가 붙습니다.',
+    '',
+    '[h3]준비할 서류[/h3]',
+    '',
+    '✅ 가족관계증명서',
+    '- 증여 계약서',
+    '',
+    '| 구분 | 내용 |',
+    '|---|---|',
+    '| 신고 기한 | 3개월 |',
+    '',
+    '[quote][mark]미리 준비하면[/mark] 세금이 **줄어듭니다**.[/quote]',
+    '[hr]',
+    '[IMG: 사진1 - 서류를 정리한 책상]',
+  ].join('\n');
+  const parsed = parseMarkup(body);
+  assert.deepEqual(parsed.warnings, []);
+  const kinds = parsed.blocks.filter((b) => !(b.kind === 'paragraph' && b.runs.length === 0)).map((b) => b.kind);
+  assert.deepEqual(kinds, ['heading', 'paragraph', 'paragraph', 'heading', 'paragraph', 'paragraph', 'table', 'quote', 'divider', 'image']);
+  const runs = parsed.blocks.flatMap((b) => (b.kind === 'paragraph' || b.kind === 'quote' ? b.runs : []));
+  assert.ok(runs.some((r) => r.tone === 'positive' && r.text === '10년 동안 5천만 원'));
+  assert.ok(runs.some((r) => r.tone === 'negative' && r.text === '가산세'));
+  assert.ok(runs.some((r) => r.highlight && r.text === '미리 준비하면'));
+  assert.ok(runs.some((r) => r.bold && r.text === '줄어듭니다'));
+});
+
+test('글 만들기: AI에게 보내는 프롬프트에 본문 서식 안내가 들어간다 (다시 쓸 때도)', async () => {
+  const guide = (pack.glue as Record<string, string>)['format.body'] as string;
+  const prompts: string[] = [];
+  const answers = [answer(900, [3]), answer(1700)];
+  await run(pack, input, {
+    generate: async (prompt) => {
+      prompts.push(prompt);
+      return reply(answers.shift() as string);
+    },
+  });
+  assert.equal(prompts.length, 2);
+  assert.ok((prompts[0] as string).endsWith(guide));
+  assert.ok((prompts[1] as string).includes(guide));
 });
 
 test('글 만들기: 한 번에 통과하면 다시 쓰지 않는다', async () => {

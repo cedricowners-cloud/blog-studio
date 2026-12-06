@@ -2,10 +2,11 @@
 // 웹의 web/lib/ontology/retry-loop.ts 를 옮긴 것이다. 다른 점은 두 가지다.
 //   - AI 호출을 밖에서 받는다 (확장은 내 키로 직접 부른다).
 //   - 비용 계산이 없다. 토큰 수만 모은다.
+//   - 프롬프트 뒤에 본문 서식 안내가 붙는다 (buildWritePrompt).
 import { fill, glue, type PromptPack } from '../prompts/pack.ts';
 import type { LLMResult, LLMUsage } from '../llm/client.ts';
 import { validate, type AxiomFailedItem, type AxiomValidation } from './axiom-validator.ts';
-import { buildFullPrompt } from './prompt-builder.ts';
+import { buildWritePrompt } from './prompt-builder.ts';
 import { parse, type ParsedResponse } from './response-parser.ts';
 import { DEFAULT_OPTIONS, type BlogGenerationInput } from './types.ts';
 
@@ -71,7 +72,7 @@ export async function run(pack: PromptPack, inp: BlogGenerationInput, deps: Loop
   const options = { ...DEFAULT_OPTIONS, ...(inp.generation_options ?? {}) };
   const now = deps.now ?? Date.now;
 
-  let prompt = buildFullPrompt(pack, inp);
+  let prompt = buildWritePrompt(pack, inp);
   const attempts: AttemptRecord[] = [];
   const usage: LLMUsage = { input_tokens: 0, output_tokens: 0 };
   let totalMs = 0;
@@ -120,7 +121,7 @@ export async function run(pack: PromptPack, inp: BlogGenerationInput, deps: Loop
     }
 
     if (willRetry) {
-      prompt = buildFeedback(pack, buildFullPrompt(pack, inp), axiom.failed_items, parsed, bodyTooShort, options.min_body_char_count);
+      prompt = buildFeedback(pack, buildWritePrompt(pack, inp), axiom.failed_items, parsed, bodyTooShort, options.min_body_char_count);
     }
   }
 

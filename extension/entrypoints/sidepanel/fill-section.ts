@@ -1,4 +1,6 @@
 import { browser } from 'wxt/browser';
+import { countDecor, decorateBlocks, DEFAULT_DECOR, resolveDecor, type DecorOptions } from '../../lib/blocks/decorate';
+import { isLineBreakMode, layoutBlocks, type LineBreakMode } from '../../lib/blocks/layout';
 import { parseMarkup } from '../../lib/blocks/parse-markup';
 import type { Block, Palette } from '../../lib/blocks/types';
 import { copyBlocks } from '../../lib/clipboard';
@@ -8,7 +10,7 @@ import { prepareImage, type PreparedImage } from '../../lib/editor/image-file';
 import { beginImages, cancelImages, fillEditor, finishImages, getNaverTab, pasteImage, restoreEditor } from '../../lib/editor/run';
 import type { FillResult, ImagesFinishResult } from '../../lib/editor/types';
 import { createCardMaker } from './cards-section';
-import { errorText, guarded, h, num, type Tone } from './dom';
+import { errorText, field, guarded, h, num, option, type Tone } from './dom';
 
 // 2·3단계(E2, E3) 화면: 본문을 네이버 글쓰기 화면에 채운다.
 // 본문은 직접 붙여넣거나, 글쓰기·SEO 화면에서 [채우기로 보내기]로 넘겨받는다.
@@ -216,6 +218,72 @@ export function createFillSection(deps: FillDeps): FillSection {
     refreshColorNotes();
   });
   refreshColorNotes();
+
+  // 줄 나누기: AI가 쓴 글은 문단이 한 줄에 통째로 들어 있어서, 그대로 넣으면 글자 덩어리로 보인다.
+  // 채울 때 문장마다 한 줄로 나눈다 (lib/blocks/layout.ts). 본문 칸의 글은 바꾸지 않는다.
+  let lineBreak: LineBreakMode = 'sentence';
+  const lineBreakSelect = h('select', { class: 'field' },
+    option('sentence', '문장마다 줄을 바꿔요 (추천)', true),
+    option('keep', '본문에 적힌 그대로 넣어요'),
+  );
+  lineBreakSelect.addEventListener('change', () => {
+    lineBreak = isLineBreakMode(lineBreakSelect.value) ? lineBreakSelect.value : 'sentence';
+    void browser.storage.local.set({ lineBreak });
+  });
+  void browser.storage.local.get('lineBreak').then((saved) => {
+    if (isLineBreakMode(saved.lineBreak)) lineBreak = saved.lineBreak;
+    lineBreakSelect.value = lineBreak;
+  });
+  const lineBreakField = field(
+    '줄 나누기',
+    lineBreakSelect,
+    '긴 문단을 문장마다 한 줄로 나누고, 소제목과 문단 사이를 한 줄 띄어요. 글자는 바꾸지 않아요. 본문 칸의 글은 그대로 두고, 채울 때와 복사할 때만 나눠요.',
+  );
+
+  // 꾸밈: 큰 소제목을 인용구 안에 넣고, 소제목과 굵은 글자에 브랜드 색을 입힌다 (lib/blocks/decorate.ts).
+  // AI가 색 강조 표시를 쓰지 않고 굵게만 써도, 강조한 말에 색이 들어간다. 본문 칸의 글은 바꾸지 않는다.
+  let decor: DecorOptions = { ...DEFAULT_DECOR };
+  const headingSelect = h('select', { class: 'field' },
+    option('0', '큰 굵은 글자로 넣어요'),
+    option('1', '인용구 1번 (기본)'),
+    option('2', '인용구 2번 (라인) · 추천'),
+    option('3', '인용구 3번 (말풍선)'),
+    option('4', '인용구 4번 (포스트잇)'),
+    option('5', '인용구 5번 (모서리)'),
+    option('6', '인용구 6번 (밑줄)'),
+  );
+  const headingColorCheck = h('input', { type: 'checkbox' });
+  const boldColorCheck = h('input', { type: 'checkbox' });
+  const showDecor = () => {
+    headingSelect.value = String(decor.headingQuote);
+    headingColorCheck.checked = decor.headingColor;
+    boldColorCheck.checked = decor.boldColor;
+  };
+  for (const control of [headingSelect, headingColorCheck, boldColorCheck]) {
+    control.addEventListener('change', () => {
+      decor = resolveDecor({
+        headingQuote: Number(headingSelect.value),
+        headingColor: headingColorCheck.checked,
+        boldColor: boldColorCheck.checked,
+      });
+      void browser.storage.local.set({ decor });
+    });
+  }
+  void browser.storage.local.get('decor').then((saved) => {
+    decor = resolveDecor(saved.decor);
+    showDecor();
+  });
+  showDecor();
+  const decorSettings = h('div', null,
+    field(
+      '소제목 모양',
+      headingSelect,
+      '큰 소제목([h2])을 인용구 안에 넣어요. 작은 소제목([h3])은 굵은 글자로 넣어요. 인용구의 모양은 [시험 글 불러오기]로 채워 보면 볼 수 있어요.',
+    ),
+    h('label', { class: 'check' }, headingColorCheck, h('span', null, '소제목에 브랜드 색 입히기')),
+    h('label', { class: 'check' }, boldColorCheck, h('span', null, '굵은 글자에 브랜드 색 입히기 (강조한 말이 색으로도 보여요)')),
+    h('p', { class: 'hint small' }, '브랜드 색은 아래 색 설정의 "긍정 강조" 색이에요. 본문 칸의 글은 그대로 두고, 채울 때와 복사할 때만 꾸며요.'),
+  );
 
   // ───────── 사진: 본문의 이미지 자리마다 사진을 골라 둔다 ─────────
   /** 이미지 자리의 순서(0부터) → 고른 사진 */
@@ -429,13 +497,28 @@ export function createFillSection(deps: FillDeps): FillSection {
   const copyButton = h('button', { type: 'button' }, '복사하기');
   const restoreButton = h('button', { type: 'button' }, '채우기 전으로 되돌리기');
 
-  function parse(): { blocks: Block[]; warnings: string[] } | null {
+  /**
+   * 본문을 읽어 넣을 블록 목록을 만든다.
+   * blocks: 줄을 나누고 꾸민 것 (에디터에 넣는다) / written: 꾸미기 전의 것 (본문에 적힌 색 강조를 셀 때 쓴다)
+   */
+  function parse(): { blocks: Block[]; written: Block[]; warnings: string[] } | null {
     const parsed = parseMarkup(bodyInput.value);
     if (parsed.blocks.length === 0) {
       setStatus('본문이 비어 있어요. [시험 글 불러오기]를 눌러 보세요.', 'warn');
       return null;
     }
-    return parsed;
+    const written = layoutBlocks(parsed.blocks, lineBreak);
+    return { blocks: decorateBlocks(written, decor), written, warnings: parsed.warnings };
+  }
+
+  /** 꾸밈 설정으로 무엇이 몇 곳 바뀌었는지 */
+  function describeDecor(written: Block[]): string {
+    const c = countDecor(written, decor);
+    const parts: string[] = [];
+    if (c.quoted > 0) parts.push(`소제목 ${c.quoted}개를 인용구로`);
+    if (c.headings > 0) parts.push(`소제목 ${c.headings}개에 브랜드 색`);
+    if (c.bold > 0) parts.push(`굵은 글자 ${c.bold}곳에 브랜드 색`);
+    return parts.length > 0 ? parts.join(' · ') : '없음';
   }
 
   function describeColors(blocks: Block[]): string {
@@ -445,11 +528,12 @@ export function createFillSection(deps: FillDeps): FillSection {
     return c.crowded > 0 ? `${text} (한 문단에 여러 곳 쓴 데가 ${c.crowded}군데 있어요)` : text;
   }
 
-  function showReport(result: FillResult, blocks: Block[], warnings: string[]): void {
+  function showReport(result: FillResult, written: Block[], warnings: string[]): void {
     report.replaceChildren();
     const rows = h('dl', { class: 'rows' },
-      h('dt', null, '넣은 내용'), h('dd', null, countKinds(blocks)),
-      h('dt', null, '색 강조'), h('dd', null, describeColors(blocks)),
+      h('dt', null, '넣은 내용'), h('dd', null, countKinds(written)),
+      h('dt', null, '색 강조'), h('dd', null, describeColors(written)),
+      h('dt', null, '꾸밈'), h('dd', null, describeDecor(written)),
       h('dt', null, '부품 수'), h('dd', null, `넣은 것 ${result.sentCount}개 · 다시 읽은 것 ${result.foundCount}개`),
       h('dt', null, '제목'), h('dd', null, result.titleAfter || '(비어 있음)'),
     );
@@ -536,7 +620,7 @@ export function createFillSection(deps: FillDeps): FillSection {
       return;
     }
 
-    showReport(result, parsed.blocks, parsed.warnings);
+    showReport(result, parsed.written, parsed.warnings);
     if (!result.ok) {
       setStatus('채웠지만 다른 곳이 있어요. 아래를 확인해 주세요. 사진은 넣지 않았어요.', 'warn');
       return;
@@ -610,6 +694,8 @@ export function createFillSection(deps: FillDeps): FillSection {
     bodyInput,
     imageBox,
     cardMaker,
+    lineBreakField,
+    decorSettings,
     colorSettings,
     h('div', { class: 'buttons' }, sampleButton, fillButton, imagesButton, copyButton, restoreButton),
     status,

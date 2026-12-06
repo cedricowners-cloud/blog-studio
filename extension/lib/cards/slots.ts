@@ -76,3 +76,24 @@ export function withoutImageSlots(body: string): string {
     .join('\n')
     .replace(/\[IMG:[^\]]*\]/g, '');
 }
+
+/** 목록이나 번호로 시작하는 줄. 문장이 아니라 항목이라서 카드의 문구로 쓰지 않는다 */
+const LIST_LINE = /^\s*(?:[-•·*▶▷►✔✅☑■□●○◆◇→※]\s|\d{1,2}[.)]\s|[①-⑳])/;
+
+/**
+ * 카드의 문구를 만들 때 쓰는 글. 카드를 만드는 규칙(buildCards)은 웹과 같아서, 확장에만 있는 표시를 모른다.
+ * 그 표시가 카드에 글자로 찍히지 않게 여기서 먼저 정리한다. 본문 자체는 바꾸지 않는다.
+ *   - 이미지 자리를 뺀다 (withoutImageSlots)
+ *   - 색 강조·형광펜·밑줄 표시와 **굵게** 표시는 떼고 글자만 남긴다: [pos] [neg] [mark] [underline] **
+ *   - 번호가 붙은 인용구([quote2])는 보통 인용구로 바꾼다 (규칙이 인용구를 통째로 뺀다)
+ *   - 작은 소제목([h3]), 번호가 붙은 구분선([hr2]), 목록 줄은 뺀다
+ */
+export function cardSource(body: string): string {
+  return withoutImageSlots(body)
+    .split('\n')
+    .filter((line) => !/^\s*\[h3\].*\[\/h3\]\s*$/.test(line) && !/^\s*\[hr\d*\]\s*$/.test(line) && !LIST_LINE.test(line))
+    .join('\n')
+    .replace(/\[\/?(?:pos|neg|mark|underline)\]/g, '')
+    .replace(/\*\*([^*\n]+?)\*\*/g, '$1')
+    .replace(/\[(\/?)quote\d\]/g, '[$1quote]');
+}

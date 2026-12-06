@@ -99,6 +99,8 @@ export const OPTIONAL_GLUE_KEYS = [
   // 자료 찾기에서 고른 뉴스를 글쓰기에 참고로 붙이기
   'research.news_head',
   'research.news_item',
+  // 글쓰기 프롬프트 맨 뒤에 붙이는 본문 서식 안내 (줄 나누기, 꾸밈 표시)
+  'format.body',
 ] as const;
 
 export function glue(pack: PromptPack, key: GlueKey): string {

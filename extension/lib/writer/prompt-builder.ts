@@ -112,7 +112,24 @@ function buildNewsSection(pack: PromptPack, items: NewsContextItem[]): string {
   return parts.join('\n');
 }
 
-/** AI에게 보낼 프롬프트 전체를 만든다. */
+/** 받아 둔 묶음에 본문 서식 안내가 있는지 (예전 묶음에는 없다) */
+export function hasBodyFormat(pack: PromptPack): boolean {
+  const guide = (pack.glue as Record<string, unknown>)['format.body'];
+  return typeof guide === 'string' && guide.trim().length > 0;
+}
+
+/**
+ * 확장이 AI에게 실제로 보내는 글쓰기 프롬프트. 웹과 같은 프롬프트(buildFullPrompt) 뒤에 본문 서식 안내를 붙인다.
+ * 안내는 웹에는 없고 확장에만 있다: 한 줄에 한 문장, 문단 사이의 빈 줄, 쓸 수 있는 꾸밈 표시.
+ * 묶음에 안내가 없으면(예전 묶음) 웹과 같은 프롬프트를 그대로 돌려준다.
+ */
+export function buildWritePrompt(pack: PromptPack, inp: BlogGenerationInput): string {
+  const base = buildFullPrompt(pack, inp);
+  if (!hasBodyFormat(pack)) return base;
+  return `${base}\n\n${(pack.glue as Record<string, string>)['format.body'] as string}`;
+}
+
+/** 웹과 같은 프롬프트 전체를 만든다. 웹과 같은지는 tests/parity.test.ts 가 확인한다. */
 export function buildFullPrompt(pack: PromptPack, inp: BlogGenerationInput): string {
   const errs = checkInput(pack, inp);
   if (errs.length > 0) throw new Error(errs.join(' '));

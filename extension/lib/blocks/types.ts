@@ -17,7 +17,15 @@ export interface Run {
 }
 
 export type Block =
-  | { kind: 'heading'; level: 2 | 3; text: string }
+  | {
+      kind: 'heading';
+      level: 2 | 3;
+      text: string;
+      /** 인용구 안에 넣을 때의 모양 번호 (1~6). 없으면 큰 굵은 글자로 넣는다. 꾸밈 설정이 정한다 (lib/blocks/decorate.ts) */
+      quote?: number;
+      /** 글자색. 없으면 검정. 꾸밈 설정이 정한다 */
+      tone?: Tone;
+    }
   | { kind: 'paragraph'; runs: Run[]; align?: 'left' | 'center' | 'right' }
   | { kind: 'quote'; style: number; runs: Run[] }
   | { kind: 'divider'; style: number }

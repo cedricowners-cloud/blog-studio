@@ -28,6 +28,9 @@ export const DIVIDER_LAYOUTS = ['default', 'line1', 'line2', 'line3', 'line4', '
 /** 소제목의 글자 크기. 기존 발행 프로그램과 같다 (24, 19). */
 const HEADING_SIZE: Record<2 | 3, string> = { 2: 'fs24', 3: 'fs19' };
 
+/** 인용구 안에 넣는 소제목의 글자 크기. 인용구의 테두리와 여백이 있어서 한 단계 작게 쓴다. */
+const QUOTED_HEADING_SIZE = 'fs19';
+
 const CELL_HEIGHT = 43;
 
 interface NodeStyle {
@@ -115,6 +118,7 @@ export function imagePlaceholderText(slot: string, alt: string): string {
 /**
  * 블록 목록을 부품 목록으로 바꾼다.
  * 연달아 나오는 문단과 소제목은 하나의 글 부품에 모은다 (에디터가 그렇게 저장한다).
+ * 인용구에 넣기로 한 소제목(block.quote)은 인용구 부품으로 따로 만든다.
  * 색 강조(긍정·부정·형광펜)는 palette 의 색으로 바꾼다.
  */
 export function buildComponents(blocks: Block[], palette: Palette): EditorComponent[] {
@@ -132,9 +136,23 @@ export function buildComponents(blocks: Block[], palette: Palette): EditorCompon
       case 'paragraph':
         pending.push(paragraph(runsToNodes(block.runs, palette), block.align));
         break;
-      case 'heading':
-        pending.push(paragraph([textNode(block.text, { fontSizeCode: HEADING_SIZE[block.level], bold: true })]));
+      case 'heading': {
+        const style: NodeStyle = { fontSizeCode: HEADING_SIZE[block.level], bold: true };
+        if (block.tone) style.fontColor = palette[block.tone];
+        if (!block.quote) {
+          pending.push(paragraph([textNode(block.text, style)]));
+          break;
+        }
+        // 소제목을 인용구 안에 넣는다. 부품의 모양은 본문의 인용구와 같다.
+        flush();
+        components.push({
+          layout: pick(QUOTE_LAYOUTS, block.quote),
+          value: [paragraph([textNode(block.text, { ...style, fontSizeCode: QUOTED_HEADING_SIZE })])],
+          source: null,
+          '@ctype': 'quotation',
+        });
         break;
+      }
       case 'image':
         pending.push(paragraph([textNode(imagePlaceholderText(block.slot, block.alt))], 'center'));
         break;

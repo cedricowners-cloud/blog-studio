@@ -15,7 +15,7 @@ import {
   type WrittenPost,
 } from '../../lib/store';
 import type { AxiomFailedItem } from '../../lib/writer/axiom-validator';
-import { buildFullPrompt, canUseNews, checkInput, findMethod } from '../../lib/writer/prompt-builder';
+import { buildWritePrompt, canUseNews, checkInput, findMethod, hasBodyFormat } from '../../lib/writer/prompt-builder';
 import { run, type LoopResult } from '../../lib/writer/retry-loop';
 import {
   AWARENESS_LEVELS,
@@ -30,6 +30,7 @@ import { createAiPicker } from './ai-picker';
 import { errorText, field, guarded, h, num, option, seconds, setMessage } from './dom';
 
 // 글쓰기 화면: 글쓰기 방식 6개 중 하나로 글을 만든다. 웹의 "글 생성"과 같은 프롬프트, 같은 검사를 쓴다.
+// 프롬프트 맨 뒤에는 확장에만 있는 본문 서식 안내가 붙는다 (줄 나누기, 꾸밈 표시).
 // 다른 점: AI를 내 키로 직접 부른다. 업종 설정과 상위 글 조사는 아직 없다 (로그인을 붙인 뒤에 넣는다).
 
 export interface WriteDeps {
@@ -124,6 +125,9 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
   const resultBox = h('div', { class: 'stack' });
   const historyBox = h('div', null);
   stopButton.hidden = true;
+  // 받아 둔 묶음에 본문 서식 안내가 없으면(예전 묶음) 알려 준다. 글은 만들 수 있지만 문단이 한 줄에 통째로 나온다.
+  const oldPackNote = h('p', { class: 'message warn' }, '받아 둔 프롬프트가 예전 것이라 줄 나누기와 꾸밈 안내 없이 글을 만들어요. 설정에서 [프롬프트 새로 받기]를 눌러 주세요.');
+  oldPackNote.hidden = true;
 
   const say = (text: string, tone: 'ok' | 'warn' | 'bad' | '' = '') => setMessage(status, text, tone);
 
@@ -459,7 +463,7 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
         say(problems.join(' '), 'warn');
         return;
       }
-      const prompt = buildFullPrompt(pack, input);
+      const prompt = buildWritePrompt(pack, input);
       await navigator.clipboard.writeText(prompt);
       say(`프롬프트를 복사했어요 (${num(prompt.length)}자). ChatGPT나 Claude 화면에 붙여넣어 직접 써도 돼요.`, 'ok');
     }),
@@ -491,6 +495,7 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
       field('소속', consultancy),
     ),
     h('label', { class: 'labeled' }, h('span', { class: 'label' }, '글을 만들 AI'), picker.element),
+    oldPackNote,
     h('div', { class: 'buttons' }, makeButton, stopButton, promptButton),
     status,
   );
@@ -501,6 +506,7 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
     pack = await loadPack();
     needPack.hidden = !!pack;
     form.hidden = !pack;
+    oldPackNote.hidden = !pack || hasBodyFormat(pack);
     if (pack) drawMethods();
   }
 

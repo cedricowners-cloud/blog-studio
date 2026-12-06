@@ -26,7 +26,7 @@ import {
   type CardSize,
 } from '../../lib/cards/render';
 import { loadCardFont } from '../../lib/cards/font';
-import { applyCardSlots, withoutImageSlots, type SlotCard } from '../../lib/cards/slots';
+import { applyCardSlots, cardSource, type SlotCard } from '../../lib/cards/slots';
 import { addUsage, loadPack } from '../../lib/store';
 import { createAiPicker } from './ai-picker';
 import { errorText, field, guarded, h, option, setMessage, type Tone } from './dom';
@@ -270,8 +270,8 @@ export function createCardMaker(deps: CardMakerDeps): HTMLElement {
         say('제목과 본문을 먼저 적어 주세요. 카드는 제목과 본문의 소제목으로 만들어요.', 'warn');
         return;
       }
-      // 카드의 문구는 이미지 자리를 뺀 글로 만든다. 자리 표시가 카드에 찍히지 않게 한다.
-      const source = withoutImageSlots(body);
+      // 카드의 문구는 이미지 자리와 확장에만 있는 꾸밈 표시를 뺀 글로 만든다. 표시가 카드에 찍히지 않게 한다.
+      const source = cardSource(body);
       const shape = bodyShape(source);
       const built = buildCards({ title, body: source });
       let cards = built.cards;
