@@ -6,6 +6,8 @@
 //   store/icon-128.png                            스토어에 올리는 아이콘 (위의 128과 같은 그림)
 //   store/screenshot-1.png ~ 3.png                스토어의 화면 사진 (1280×800)
 //
+// 사용 가이드에 넣을 탭별 화면만 받으려면:  npm run store:assets -- guide <그림을 둘 폴더>
+//
 // 방법: 이 컴퓨터의 크롬을 창 없이 띄워서 그린다. 새 임시 프로필을 쓰므로 내 크롬의 로그인이나 기록은 건드리지 않는다.
 // 화면 사진은 미리보기 서버(preview-server.ts)의 화면을 찍는다. 진짜 네이버나 진짜 AI를 부르지 않는다.
 // 사진 속의 키워드, 숫자, 글은 아래에 적어 둔 예시다. 사진에도 "예시"라고 적는다.
@@ -19,7 +21,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
 const CHROME = process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const PORT = 4183;
-const ONLY = process.argv[2] ?? 'all'; // icons | shots | all
+const ONLY = process.argv[2] ?? 'all'; // icons | shots | guide | all
+const GUIDE_DIR = process.argv[3]; // guide 일 때 그림을 둘 폴더
 
 // ---------- 크롬과 이야기하기 (DevTools 프로토콜) ----------
 
@@ -274,6 +277,12 @@ async function capturePanels(browser: Browser): Promise<Record<string, Buffer>> 
   await page.run(`(() => { const stage = document.querySelector('.stage'); if (stage) stage.textContent = stage.textContent.replace(' (미리보기)', ''); })();`);
   const shots: Record<string, Buffer> = {};
   const settle = () => new Promise((r) => setTimeout(r, 350));
+  // 미리보기는 "가짜 큰 모델" 같은 이름을 쓴다. 사진에는 실제로 쓰는 모델 이름이 보이게 저장소의 값을 바꿔 둔다.
+  // 화면이 처음 뜰 때 하는 모델 목록 정리가 끝난 뒤에 넣어야 덮어쓰이지 않는다.
+  await new Promise((r) => setTimeout(r, 700));
+  await page.run(`chrome.storage.local.set({ aiKeys: { gemini: { key: 'preview-key-0000', model: 'gemini-4-hydrogen', checkedAt: new Date().toISOString(),
+    models: [{ id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', maxOutput: 64000 }, { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', maxOutput: 8192 }] } } })`);
+  await settle();
 
   // 자료 탭: 키워드
   await page.run(`__tab('자료'); __type(__byHint('예: 도킹스테이션'), '도킹스테이션 추천'); __byText('button', '찾기').click();`);
@@ -321,6 +330,37 @@ async function capturePanels(browser: Browser): Promise<Record<string, Buffer>> 
   await page.run(`__top(__byText('button', '카드 만들기'));`); // 만든 표지 카드가 다 보이는 자리
   await settle();
   shots.cards = await page.shot();
+
+  // 아래는 사용 가이드에만 쓰는 화면이다 (스토어 사진에는 넣지 않는다).
+  await page.run(`__tab('자료'); __hasText('button.subtab', '블로그').click();`);
+  await settle();
+  await page.run(`__top(document.querySelector('button.subtab').parentElement);`);
+  await settle();
+  shots.blogs = await page.shot();
+
+  await page.run(`__tab('SEO 8단계'); window.scrollTo(0, 0);`);
+  await settle();
+  shots.seo = await page.shot();
+
+  await page.run(`__tab('내 말투'); window.scrollTo(0, 0);`);
+  await settle();
+  shots.voice = await page.shot();
+
+  const cardTop = (title: string) => `__top([...document.querySelectorAll('section.card')].find((c) => __vis(c) && c.querySelector('h2')?.textContent.trim().startsWith('${title}')));`;
+  await page.run(`__tab('설정');`);
+  await settle();
+  await page.run(cardTop('로그인과 프롬프트'));
+  await settle();
+  shots.login = await page.shot();
+  // 모델을 한 번 골라서, 미리보기가 남긴 "모델을 바꿔 뒀어요" 안내를 지운다 (사람이 모델을 고르면 지워지는 안내다).
+  await page.run(`(() => { const pick = [...document.querySelectorAll('select')].find((el) => __vis(el) && [...el.options].some((o) => o.value === 'gemini-4-hydrogen')); pick?.dispatchEvent(new Event('change', { bubbles: true })); })();`);
+  await settle();
+  await page.run(cardTop('AI 키'));
+  await settle();
+  shots.aikey = await page.shot();
+  await page.run(cardTop('네이버 API 키'));
+  await settle();
+  shots.naver = await page.shot();
   return shots;
 }
 
@@ -347,6 +387,24 @@ const SLIDES: Slide[] = [
     title: '네이버 글쓰기 화면에\n글과 카드를 채워요',
     points: ['소제목, 인용구, 색 강조까지 그대로 넣어요', '소제목마다 요약 카드를 그려 줘요', '발행 버튼은 내가 직접 눌러요'],
     panels: ['fill', 'cards'],
+  },
+];
+
+// 사용 가이드에만 쓰는 그림. 스토어 사진과 같은 모양으로 만든다.
+const GUIDE_SLIDES: Slide[] = [
+  {
+    file: 'guide-setup.png',
+    kicker: '처음 준비',
+    title: '로그인하고\nAI 키를 넣어요',
+    points: ['이메일만 적으면 가입돼요', '허락받으면 프롬프트를 받아요', 'AI 키는 내 컴퓨터에만 둬요'],
+    panels: ['login', 'aikey'],
+  },
+  {
+    file: 'guide-seo-voice.png',
+    kicker: 'SEO 8단계 · 내 말투',
+    title: '단계별로 만들고\n내 말투로 써요',
+    points: ['키워드 하나로 여덟 단계를 진행해요', '한 번에 끝까지 돌릴 수도 있어요', '내 블로그 글에서 말투를 배워요'],
+    panels: ['seo', 'voice'],
   },
 ];
 
@@ -399,20 +457,26 @@ async function makeShots(browser: Browser, work: string): Promise<void> {
       server.once('error', reject);
     });
     const panels = await capturePanels(browser);
+    const guide = ONLY === 'guide';
+    if (guide && !GUIDE_DIR) throw new Error('그림을 둘 폴더를 알려 주세요: npm run store:assets -- guide <폴더>');
+    // 가이드용은 스토어 사진 세 장에 두 장을 더해, 알려 준 폴더에 둔다. 탭별 화면도 한 장씩 같이 둔다.
+    const outDir = guide ? (GUIDE_DIR as string) : join(root, 'store');
+    const slides = guide ? [...SLIDES, ...GUIDE_SLIDES] : SLIDES;
+    await mkdir(outDir, { recursive: true });
+    if (guide) for (const [key, png] of Object.entries(panels)) await writeFile(join(outDir, `panel-${key}.png`), png);
     const dataUrl = (png: Buffer) => `data:image/png;base64,${png.toString('base64')}`;
     const images = Object.fromEntries(Object.entries(panels).map(([key, png]) => [key, dataUrl(png)]));
     const font = `data:font/woff2;base64,${(await readFile(join(root, 'public', 'fonts', 'PretendardVariable.woff2'))).toString('base64')}`;
     const icon = dataUrl(await readFile(join(root, 'public', 'icon', '128.png')));
-    await mkdir(join(root, 'store'), { recursive: true });
-    for (const slide of SLIDES) {
+    for (const slide of slides) {
       const html = join(work, slide.file.replace('.png', '.html'));
       await writeFile(html, slideHtml(slide, images, font, icon));
       const page = await Page.open(browser, 1280, 800, 1);
       await page.goto(pathToFileURL(html).href);
       await page.run(`document.fonts.ready.then(() => true)`);
-      await writeFile(join(root, 'store', slide.file), await page.shot());
+      await writeFile(join(outDir, slide.file), await page.shot());
     }
-    console.log(`화면 사진: ${SLIDES.map((s) => `store/${s.file}`).join(', ')}`);
+    console.log(`화면 사진: ${slides.map((s) => s.file).join(', ')} → ${outDir}`);
   } finally {
     server.kill();
   }
@@ -421,7 +485,7 @@ async function makeShots(browser: Browser, work: string): Promise<void> {
 const work = await mkdtemp(join(tmpdir(), 'blog-studio-store-'));
 const { child, browser } = await launchChrome(join(work, 'profile'));
 try {
-  if (ONLY !== 'shots') await makeIcons(browser, work);
+  if (ONLY !== 'shots' && ONLY !== 'guide') await makeIcons(browser, work);
   if (ONLY !== 'icons') await makeShots(browser, work);
 } finally {
   child.kill();
