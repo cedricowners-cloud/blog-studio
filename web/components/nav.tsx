@@ -21,7 +21,8 @@ const NAV_ITEMS = [
   { href: "/settings", label: "설정" },
 ];
 
-const HIDDEN_PATHS = ["/login", "/auth", "/privacy"];
+// "/waiting" 은 허락을 기다리는 사람의 안내 화면. 메뉴를 눌러도 다시 그 화면으로 오니 숨긴다.
+const HIDDEN_PATHS = ["/login", "/auth", "/privacy", "/waiting"];
 
 export function Nav() {
   const pathname = usePathname();
