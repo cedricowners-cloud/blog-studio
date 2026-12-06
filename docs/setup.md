@@ -35,6 +35,17 @@ pnpm dev  # → http://localhost:3000
 
 이메일 로그인 사용하려면 Supabase Auth에서 이메일 provider 활성화.
 
+**가입만으로는 웹을 쓸 수 없다.** 웹은 허락 목록(`prompt_access` 표)에 있는 사람만 쓴다.
+목록에 없는 사람은 로그인해도 `/waiting`(허락을 기다리는 안내)만 본다.
+처음 설치했다면 주인 자신도 넣어야 한다. Supabase의 SQL 편집기에서:
+
+```sql
+INSERT INTO public.prompt_access (user_id, note)
+SELECT id, '가족' FROM auth.users WHERE email = '더할 사람의 이메일';
+```
+
+빼는 방법은 `supabase/migrations/017_prompt_packs.sql`의 머리말에 있다.
+
 ## 4. 로컬 에이전트 실행 (Chrome 자동화 담당)
 
 네이버 발행은 Chrome 자동화가 필요해서 사용자 PC에서 돌아가는 에이전트가
