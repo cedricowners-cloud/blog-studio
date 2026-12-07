@@ -205,6 +205,89 @@ test('글 만들기: 답이 잘렸으면 기록해 둔다', async () => {
   assert.equal(result.needs_human_review, true);
 });
 
+test('글 만들기: 틀이 조금 어긋난 답은 고쳐 읽고, 다시 만들지 않는다', async () => {
+  const body = '첫 줄입니다.\n그는 "좋아요"라고 했습니다.\n' + '글'.repeat(1600);
+  const good = JSON.parse(answer(10)) as Record<string, unknown>;
+  // 본문의 줄바꿈과 큰따옴표를 이스케이프 없이 그대로 쓴 답
+  const raw = JSON.stringify({ ...good, body: '자리' }, null, 2).replace('"자리"', `"${body}"`);
+  assert.throws(() => JSON.parse(raw));
+  let calls = 0;
+  const result = await run(pack, input, {
+    generate: async () => {
+      calls += 1;
+      return reply(raw);
+    },
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.final.body, body);
+  assert.equal(result.needs_human_review, false);
+  assert.deepEqual([...(result.attempts[0]?.fixes ?? [])].sort(), ['newline', 'quote']);
+  assert.equal(result.attempts[0]?.failure, null);
+  assert.equal(result.final.raw, raw);
+});
+
+test('글 만들기: 답을 읽지 못하면 처음 프롬프트로 한 번만 다시 만든다', async () => {
+  const prompts: string[] = [];
+  const seen: [number, boolean][] = [];
+  const answers = ['죄송하지만 형식을 맞추지 못했습니다.', answer(1700)];
+  const result = await run(pack, input, {
+    generate: async (prompt) => {
+      prompts.push(prompt);
+      return reply(answers.shift() as string);
+    },
+    onAttempt: (record, willRetry) => seen.push([record.attempt, willRetry]),
+  });
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1], prompts[0], '읽지 못한 답에는 붙일 말이 없다. 처음 프롬프트를 그대로 다시 보낸다');
+  assert.deepEqual(seen, [[1, true], [2, false]]);
+  assert.equal(result.attempts[0]?.failure, 'unreadable');
+  assert.ok(result.attempts[0]?.problem);
+  assert.equal(result.needs_human_review, false);
+  assert.equal(result.final_attempt_number, 2);
+
+  // 두 번 다 읽지 못하면 거기서 멈춘다 (예전에는 세 번 불렀다).
+  let calls = 0;
+  const failed = await run(pack, input, {
+    generate: async () => {
+      calls += 1;
+      return reply('{"mapping": {}, "titles": [ 여기서부터 틀림');
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(failed.final.body, '');
+  assert.equal(failed.needs_human_review, true);
+  assert.equal(failed.attempts[1]?.failure, 'unreadable');
+});
+
+test('글 만들기: AI가 거절했거나 답이 잘렸으면 다시 보내지 않는다', async () => {
+  for (const [stop, failure] of [['blocked', 'blocked'], ['length', 'truncated']] as const) {
+    let calls = 0;
+    const seen: boolean[] = [];
+    const result = await run(pack, input, {
+      generate: async () => {
+        calls += 1;
+        return reply('{"mapping": {}, "titles": [{"rank": 1, "title": "제목"}], "body": "쓰다가 멈춘', stop);
+      },
+      onAttempt: (_record, willRetry) => seen.push(willRetry),
+    });
+    assert.equal(calls, 1, `${stop}: 한 번만 부른다`);
+    assert.deepEqual(seen, [false]);
+    assert.equal(result.attempts[0]?.failure, failure);
+    assert.equal(result.final.body, '', '쓰다가 멈춘 본문은 내주지 않는다');
+    assert.equal(result.needs_human_review, true);
+  }
+});
+
+test('글 만들기: 조건을 못 채운 글이라도 본문이 있는 쪽을 내준다', async () => {
+  // 조건 점검 결과가 없는 글(통과율 0) 다음에 읽지 못한 답(통과율 0)이 와도, 본문이 있는 첫 번째를 내준다.
+  const noCheck = JSON.stringify({ mapping: {}, titles: [], body: '글'.repeat(1600), axiom_check: {}, suggestions: {}, meta: {} });
+  const answers = ['읽을 수 없는 답', noCheck, '읽을 수 없는 답'];
+  const result = await run(pack, input, { generate: async () => reply(answers.shift() as string) });
+  assert.equal(result.final.body.length, 1600);
+  assert.equal(result.final_attempt_number, 2);
+  assert.equal(result.needs_human_review, true);
+});
+
 test('글 만들기: AI 호출이 실패하면 그대로 알린다', async () => {
   await assert.rejects(() => run(pack, input, { generate: async () => Promise.reject(new Error('키가 틀림')) }), /키가 틀림/);
 });

@@ -4,6 +4,8 @@
 // - 주소에 ?pack=1 을 붙이면 프롬프트 묶음을 미리 넣어 둔다. ?keys=1 은 가짜 키를 넣어 둔다.
 // - ?blog=1 은 네이버 블로그 글쓰기 탭이 열려 있는 것처럼 꾸민다 (가짜 글 목록과 가짜 글을 돌려준다).
 // - ?slow=1 은 AI의 답을 천천히 보낸다 ([멈추기]를 눌러 볼 때 쓴다).
+// - ?answer= 는 글쓰기의 답을 일부러 어긋나게 한다. loose: 틀이 조금 어긋난 답 (확장이 고쳐 읽는다) ·
+//   broken: 읽을 수 없는 답 · blocked: AI가 쓰다가 멈춘 답 · cut: 길이 한도에 걸려 잘린 답
 // - 서버(Supabase)로 가는 요청도 가로채서 가짜로 답한다. 진짜 서버에는 아무것도 보내지 않는다.
 //   시험용 계정은 아래 PREVIEW_LOGIN 에 있다. ?server=denied 는 프롬프트를 받을 수 없는 계정인 것처럼 꾸민다.
 (() => {
@@ -104,7 +106,7 @@
   const seoAnswer = (n) => `가짜 AI의 ${n}번째 답입니다.\n\n1.\nTitle: 가짜 SEO 제목 하나\nDescription: 설명\n\n2.\nTitle: 가짜 SEO 제목 둘\n\n## 소제목\n본문 한 줄입니다.`;
   let seoCalls = 0;
 
-  function sseResponse(text) {
+  function sseResponse(text, finishReason = 'STOP') {
     const encoder = new TextEncoder();
     const pieces = text.match(/[\s\S]{1,60}/g) ?? [];
     const stream = new ReadableStream({
@@ -113,7 +115,7 @@
           await new Promise((r) => setTimeout(r, params.get('slow') ? 250 : 30));
           controller.enqueue(encoder.encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: piece }] } }] })}\n\n`));
         }
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 1200, candidatesTokenCount: 800 } })}\n\n`));
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [] }, finishReason }], usageMetadata: { promptTokenCount: 1200, candidatesTokenCount: 800 } })}\n\n`));
         controller.close();
       },
     });
@@ -219,7 +221,14 @@
     }
     if (last.includes('axiom_check')) {
       methodCalls += 1;
-      return sseResponse(methodAnswer(methodCalls === 1 && params.get('retry')));
+      const full = methodAnswer(methodCalls === 1 && params.get('retry'));
+      const kind = params.get('answer');
+      // 글 안의 줄바꿈과 큰따옴표를 이스케이프 없이 그대로 쓴 답
+      if (kind === 'loose') return sseResponse(full.replace('이것은 미리보기용', '이것은 "미리보기"용').replace(/\\n/g, '\n'));
+      if (kind === 'broken') return sseResponse(full.replace('"body":', '"body" ='));
+      if (kind === 'blocked') return sseResponse(full.slice(0, 400), 'SAFETY');
+      if (kind === 'cut') return sseResponse(full.slice(0, 900), 'MAX_TOKENS');
+      return sseResponse(full);
     }
     seoCalls += 1;
     return sseResponse(seoAnswer(seoCalls));

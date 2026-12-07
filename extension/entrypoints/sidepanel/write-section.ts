@@ -16,6 +16,7 @@ import {
 } from '../../lib/store';
 import type { AxiomFailedItem } from '../../lib/writer/axiom-validator';
 import { buildWritePrompt, canUseNews, checkInput, findMethod, hasBodyFormat } from '../../lib/writer/prompt-builder';
+import { explainFailure, fixNote } from '../../lib/writer/read-answer';
 import { run, type LoopResult } from '../../lib/writer/retry-loop';
 import {
   AWARENESS_LEVELS,
@@ -296,7 +297,23 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
       card.append(h('details', null, h('summary', null, 'AI의 제안'), h('pre', { class: 'output' }, JSON.stringify(post.suggestions, null, 2))));
     }
     if (post.raw) {
-      card.append(h('details', null, h('summary', null, 'AI가 보낸 답 그대로 보기'), h('pre', { class: 'output' }, post.raw)));
+      const raw = post.raw;
+      const copyRaw = h('button', { type: 'button' }, '답 복사');
+      const rawNote = h('p', { class: 'message' });
+      copyRaw.addEventListener('click', () =>
+        guarded(copyRaw, (m) => setMessage(rawNote, m, 'bad'), async () => {
+          await navigator.clipboard.writeText(raw);
+          setMessage(rawNote, 'AI가 보낸 답을 복사했어요.', 'ok');
+        }),
+      );
+      card.append(
+        h('details', null,
+          h('summary', null, 'AI가 보낸 답 그대로 보기'),
+          h('div', { class: 'buttons' }, copyRaw),
+          rawNote,
+          h('pre', { class: 'output' }, raw),
+        ),
+      );
     }
     resultBox.append(card);
   }
@@ -304,33 +321,49 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
   function showLoop(loop: LoopResult): ShownPost {
     const axiom = loop.final_axiom;
     const last = loop.attempts[loop.attempts.length - 1];
+    /** 보여 줄 글을 낸 시도 */
+    const chosen = loop.attempts.find((a) => a.attempt === loop.final_attempt_number);
     const notes: string[] = [
       `시도 ${loop.attempts.length}번 · ${seconds(loop.total_duration_ms)} · 모델 ${loop.model} · 보낸 글 ${num(loop.usage.input_tokens)}토큰 · 받은 글 ${num(loop.usage.output_tokens)}토큰`,
-      ...axiom.notes.map(plainNote),
     ];
-    if (last?.truncated) notes.push('AI의 답이 길이 한도에 걸려 중간에 잘렸어요. 설정에서 더 큰 모델을 고르면 나아질 수 있어요.');
-
     const titles = loop.final.titles.map((t) => (typeof t.title === 'string' ? t.title : '')).filter(Boolean);
+    const fixes = chosen?.fixes ?? [];
     let summary: string;
     let tone: ShownPost['tone'];
-    if (!loop.final.body) {
-      summary = 'AI의 답에서 글을 읽어 내지 못했어요. 다시 만들어 주세요.';
+    let failed = false;
+
+    if (chosen?.failure || !loop.final.body) {
+      // 글을 얻지 못했다. 왜 그런지 가려서 알려 준다 (거절, 잘림, 빈 답, 어긋난 틀).
+      const why = explainFailure(chosen?.failure ?? 'unreadable', chosen?.problem ?? null);
+      summary = why.summary;
       tone = 'bad';
-    } else if (loop.needs_human_review) {
-      summary = `조건 ${axiom.total}개 중 ${axiom.passed}개만 채웠어요. 꼭 읽어 보고 고쳐 주세요.`;
-      tone = 'warn';
+      failed = true;
+      notes.push(...why.notes);
     } else {
-      summary = `조건 ${axiom.total}개를 모두 채웠어요 (AI가 스스로 점검한 결과예요. 사실은 직접 확인해 주세요).`;
-      tone = 'ok';
+      notes.push(...axiom.notes.map(plainNote));
+      const fixed = fixNote(fixes);
+      if (fixed) notes.push(fixed);
+      const unread = loop.attempts.filter((a) => a.failure === 'unreadable' || a.failure === 'empty').length;
+      if (unread > 0) notes.push(`${unread}번은 AI의 답을 읽지 못했어요. 읽은 답 가운데 가장 나은 글을 보여 드려요.`);
+      if (last?.failure === 'blocked') notes.push('AI가 글을 다시 쓰다가 멈췄어요. 그 전에 쓴 글을 보여 드려요.');
+      if (last?.truncated) notes.push('AI의 답이 길이 한도에 걸려 중간에 잘렸어요. 설정에서 더 큰 모델을 고르면 나아질 수 있어요.');
+      if (loop.needs_human_review) {
+        summary = `조건 ${axiom.total}개 중 ${axiom.passed}개만 채웠어요. 꼭 읽어 보고 고쳐 주세요.`;
+        tone = 'warn';
+      } else {
+        summary = `조건 ${axiom.total}개를 모두 채웠어요 (AI가 스스로 점검한 결과예요. 사실은 직접 확인해 주세요).`;
+        tone = 'ok';
+      }
     }
     return {
       titles,
-      body: loop.final.body,
+      body: failed ? '' : loop.final.body,
       summary,
       tone,
       failed: axiom.failed_items,
       notes,
-      raw: loop.final.parse_ok ? undefined : loop.final.raw,
+      // 읽지 못했거나 고쳐 읽은 답은 받은 그대로도 볼 수 있게 한다.
+      raw: failed || !loop.final.parse_ok || fixes.length > 0 ? loop.final.raw : undefined,
       suggestions: loop.final.suggestions,
     };
   }
@@ -419,7 +452,10 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
           return result;
         },
         onAttempt: (record, willRetry) => {
-          if (willRetry) waiting = `조건 ${record.axiom.total}개 중 ${record.axiom.passed}개 통과 · 다시 쓰게 하는 중`;
+          if (!willRetry) return;
+          waiting = record.failure
+            ? 'AI의 답을 읽지 못해서 한 번 더 만드는 중'
+            : `조건 ${record.axiom.total}개 중 ${record.axiom.passed}개 통과 · 다시 쓰게 하는 중`;
         },
       });
 
