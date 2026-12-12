@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { countDecor, decorateBlocks, DEFAULT_DECOR, resolveDecor, type DecorOptions } from '../../lib/blocks/decorate';
+import { removeImageSlots, shiftAfterRemoval } from '../../lib/blocks/image-slots';
 import { isLineBreakMode, layoutBlocks, type LineBreakMode } from '../../lib/blocks/layout';
 import { parseMarkup } from '../../lib/blocks/parse-markup';
 import type { Block, Palette } from '../../lib/blocks/types';
@@ -290,6 +291,8 @@ export function createFillSection(deps: FillDeps): FillSection {
   const chosen = new Map<number, PreparedImage>();
   const imageBox = h('div', { class: 'notice' });
   const imageMessage = h('p', { class: 'message' });
+  /** 방금 지운 자리를 되돌릴 때 쓰는 것. 본문을 다시 고치거나 새 글을 받으면 버린다 */
+  let undo: { body: string; chosen: Map<number, PreparedImage>; text: string } | null = null;
 
   const imageSlots = () =>
     parseMarkup(bodyInput.value).blocks.flatMap((block) => (block.kind === 'image' ? [block] : []));
@@ -306,6 +309,33 @@ export function createFillSection(deps: FillDeps): FillSection {
     drawImages();
   }
 
+  /** 이미지 자리를 본문에서 지운다. 그 자리에 골라 둔 사진도 같이 뺀다 */
+  function removeSlots(indexes: number[], text: string): void {
+    if (indexes.length === 0) return;
+    undo = { body: bodyInput.value, chosen: new Map(chosen), text };
+    bodyInput.value = removeImageSlots(bodyInput.value, indexes);
+    const kept = shiftAfterRemoval(chosen, indexes);
+    chosen.clear();
+    for (const [index, image] of kept) chosen.set(index, image);
+    imageMessage.textContent = '';
+    drawImages();
+  }
+
+  /** 방금 지운 자리를 되돌리는 줄. 되돌릴 것이 없으면 빈 목록 */
+  function undoRows(): HTMLElement[] {
+    if (!undo) return [];
+    const saved = undo;
+    const back = h('button', { type: 'button', class: 'link' }, '지운 자리 되돌리기');
+    back.addEventListener('click', () => {
+      bodyInput.value = saved.body;
+      chosen.clear();
+      for (const [index, image] of saved.chosen) chosen.set(index, image);
+      undo = null;
+      drawImages();
+    });
+    return [h('p', { class: 'hint small' }, saved.text, ' ', back)];
+  }
+
   function drawImages(): void {
     const slots = imageSlots();
     for (const index of [...chosen.keys()]) if (index >= slots.length) chosen.delete(index);
@@ -314,6 +344,7 @@ export function createFillSection(deps: FillDeps): FillSection {
     const addSlot = h('button', { type: 'button' }, '사진 자리 더하기');
     addSlot.addEventListener('click', () => {
       bodyInput.value = bodyInput.value.replace(/\s*$/, '') + '\n\n[IMG: 사진]\n';
+      undo = null;
       drawImages();
     });
 
@@ -322,6 +353,7 @@ export function createFillSection(deps: FillDeps): FillSection {
         h('p', { class: 'label' }, '사진'),
         h('p', { class: 'hint small' }, '본문에 [IMG: 설명] 줄을 넣으면 그 자리에 사진을 넣을 수 있어요. 지금은 사진 자리가 없어요.'),
         h('div', { class: 'buttons' }, addSlot),
+        ...undoRows(),
         imageMessage,
       );
       return;
@@ -361,30 +393,38 @@ export function createFillSection(deps: FillDeps): FillSection {
         chosen.delete(index);
         drawImages();
       });
+      const label = slot.alt ? `${slot.slot} - ${slot.alt}` : slot.slot;
+      const drop = h('button', { type: 'button', class: 'link muted', title: '이 자리를 본문에서 지워요' }, '자리 지우기');
+      drop.addEventListener('click', () => removeSlots([index], `${index + 1}번 자리(${label})를 지웠어요.`));
       const thumb = h('div', { class: 'thumb' });
       if (image) {
         const preview = h('img', { alt: '' });
         preview.src = image.dataUrl;
         thumb.append(preview);
       }
-      const label = slot.alt ? `${slot.slot} - ${slot.alt}` : slot.slot;
       return h('div', { class: 'slot-row' },
         thumb,
         h('div', { class: 'slot-text' },
           h('span', null, `${index + 1}. ${label}`),
           h('span', { class: 'hint small' },
-            image ? `${image.originalName} · ${image.width}×${image.height} · ${num(Math.round(image.bytes / 1024))}KB` : '사진을 고르지 않았어요. 자리는 글자로 남아요.',
+            image ? `${image.originalName} · ${image.width}×${image.height} · ${num(Math.round(image.bytes / 1024))}KB` : '사진을 고르지 않았어요. 자리는 글자로 남아요. 필요 없으면 지워 주세요.',
           ),
         ),
-        h('div', { class: 'slot-buttons' }, pick, image ? remove : null, input),
+        h('div', { class: 'slot-buttons' }, pick, image ? remove : null, drop, input),
       );
     });
 
+    // 사진을 고르지 않은 자리를 한 번에 지운다. AI가 넣은 자리가 많고 넣을 사진은 적을 때 쓴다.
+    const emptySlots = slots.map((_, i) => i).filter((i) => !chosen.has(i));
+    const dropEmpty = h('button', { type: 'button' }, `사진 없는 자리 ${emptySlots.length}곳 지우기`);
+    dropEmpty.addEventListener('click', () => removeSlots(emptySlots, `사진을 고르지 않은 자리 ${emptySlots.length}곳을 지웠어요.`));
+
     imageBox.append(
       h('p', { class: 'label' }, `사진 (자리 ${slots.length}곳 · 고른 사진 ${chosen.size}장)`),
-      h('p', { class: 'hint small' }, '자리마다 내 컴퓨터의 사진을 골라 두면, 글을 채운 뒤 그 자리에 넣어요. 큰 사진은 긴 쪽 2000픽셀로 줄이고, 촬영 위치 같은 정보는 빼고 올려요.'),
+      h('p', { class: 'hint small' }, '자리마다 내 컴퓨터의 사진을 골라 두면, 글을 채운 뒤 그 자리에 넣어요. 큰 사진은 긴 쪽 2000픽셀로 줄이고, 촬영 위치 같은 정보는 빼고 올려요. AI가 넣은 자리 가운데 필요 없는 것은 [자리 지우기]로 지울 수 있어요.'),
       ...rows,
-      h('div', { class: 'buttons' }, manyButton, addSlot, many),
+      h('div', { class: 'buttons' }, manyButton, addSlot, emptySlots.length > 0 ? dropEmpty : null, many),
+      ...undoRows(),
       imageMessage,
     );
   }
@@ -405,6 +445,7 @@ export function createFillSection(deps: FillDeps): FillSection {
     });
 
     bodyInput.value = body;
+    undo = null;
     chosen.clear();
     const after = imageSlots();
     after.forEach((slot, index) => {
@@ -430,6 +471,8 @@ export function createFillSection(deps: FillDeps): FillSection {
 
   let slotTimer: ReturnType<typeof setTimeout> | undefined;
   bodyInput.addEventListener('input', () => {
+    // 본문을 손으로 고쳤으면, 지우기 전의 본문으로 되돌리지 않는다 (고친 것이 사라진다).
+    undo = null;
     clearTimeout(slotTimer);
     slotTimer = setTimeout(drawImages, 400);
   });
@@ -651,6 +694,7 @@ export function createFillSection(deps: FillDeps): FillSection {
   sampleButton.addEventListener('click', () => {
     titleInput.value = SAMPLE_TITLE;
     bodyInput.value = SAMPLE_BODY;
+    undo = null;
     chosen.clear();
     drawImages();
     report.replaceChildren();
@@ -707,6 +751,7 @@ export function createFillSection(deps: FillDeps): FillSection {
     setContent(title, body, images) {
       titleInput.value = title;
       bodyInput.value = body;
+      undo = null;
       chosen.clear();
       let placed = 0;
       if (images) {

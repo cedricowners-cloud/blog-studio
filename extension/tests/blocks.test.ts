@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { countDecor, decorateBlocks, DEFAULT_DECOR, PLAIN_DECOR, QUOTE_STYLE_COUNT, resolveDecor } from '../lib/blocks/decorate.ts';
+import { isImageSlotLine, removeImageSlots, shiftAfterRemoval } from '../lib/blocks/image-slots.ts';
 import { isLineBreakMode, layoutBlocks, mergeBrokenSentences, sentenceRanges, splitRuns } from '../lib/blocks/layout.ts';
 import { parseInline, parseMarkup } from '../lib/blocks/parse-markup.ts';
 import type { Block } from '../lib/blocks/types.ts';
@@ -418,4 +419,84 @@ test('꾸밈: 저장된 값이 이상하면 기본값을 쓴다', () => {
   assert.deepEqual(resolveDecor({ headingQuote: 1.5 }), DEFAULT_DECOR);
   assert.deepEqual(resolveDecor({ headingQuote: 0, headingColor: false, boldColor: false }), PLAIN_DECOR);
   assert.deepEqual(resolveDecor({ headingQuote: 6, boldColor: false }), { headingQuote: 6, headingColor: true, boldColor: false });
+});
+
+// ───────── 이미지 자리 지우기 ─────────
+
+const SLOT_BODY = [
+  '[IMG: 썸네일 - 신청 절차 정리]',
+  '',
+  '첫 문단입니다. 문장 안의 [IMG: 이건 자리가 아님] 은 그대로 둡니다.',
+  '',
+  '[h2]첫 소제목[/h2]',
+  '[IMG: 섹션1 - 서류 목록]',
+  '둘째 문단입니다.',
+  '',
+  '| 구분 | 내용 |',
+  '| --- | --- |',
+  '| 한도 | 확인 필요 |',
+  '[IMG: 사진]',
+  '',
+  '[img_placeholder_2]',
+  '[img]/Users/someone/a.png[/img]',
+  '',
+  '[IMG: 사진]',
+  '',
+  '마지막 문단입니다.',
+].join('\n');
+
+const imagesOf = (body: string) => parseMarkup(body).blocks.flatMap((b) => (b.kind === 'image' ? [`${b.slot}|${b.alt}`] : []));
+const textOf = (body: string) => parseMarkup(body).blocks.filter((b) => b.kind !== 'image' && !(b.kind === 'paragraph' && b.runs.length === 0));
+
+test('이미지 자리 지우기: 자리를 세는 순서가 본문 읽기(parseMarkup)와 같다', () => {
+  const lines = SLOT_BODY.split('\n');
+  const slotLines = lines.filter(isImageSlotLine);
+  const before = imagesOf(SLOT_BODY);
+  assert.equal(before.length, 5);
+  assert.equal(slotLines.length, before.length);
+  assert.equal(isImageSlotLine('문장 안의 [IMG: 자리] 입니다'), false);
+  assert.equal(isImageSlotLine('[img_placeholder_2]'), false);
+  assert.equal(isImageSlotLine('  [IMG: 사진]  '), true);
+
+  // 자리를 하나씩 지워 본다. 그 자리만 빠지고, 다른 자리와 글은 그대로다.
+  for (let index = 0; index < before.length; index += 1) {
+    const after = removeImageSlots(SLOT_BODY, [index]);
+    assert.deepEqual(imagesOf(after), before.filter((_, i) => i !== index), `${index}번 자리`);
+    assert.deepEqual(textOf(after), textOf(SLOT_BODY), `${index}번 자리를 지워도 글은 그대로`);
+  }
+});
+
+test('이미지 자리 지우기: 같은 이름의 자리가 둘이어도 고른 쪽만 지운다', () => {
+  const body = '앞 글\n\n[IMG: 사진]\n\n가운데 글\n\n[IMG: 사진]\n\n뒤 글';
+  assert.equal(removeImageSlots(body, [0]), '앞 글\n\n가운데 글\n\n[IMG: 사진]\n\n뒤 글');
+  assert.equal(removeImageSlots(body, [1]), '앞 글\n\n[IMG: 사진]\n\n가운데 글\n\n뒤 글');
+  assert.equal(removeImageSlots(body, [0, 1]), '앞 글\n\n가운데 글\n\n뒤 글');
+});
+
+test('이미지 자리 지우기: 빈 줄이 두 개 이어지지 않게 하나를 같이 지운다', () => {
+  assert.equal(removeImageSlots('[IMG: 썸네일]\n\n첫 글', [0]), '첫 글');
+  assert.equal(removeImageSlots('글\n[IMG: a]\n\n다음 글', [0]), '글\n\n다음 글');
+  assert.equal(removeImageSlots('글\n\n[IMG: a]\n다음 글', [0]), '글\n\n다음 글');
+  assert.equal(removeImageSlots('글\n[IMG: a]\n다음 글', [0]), '글\n다음 글');
+  assert.equal(removeImageSlots('글\n\n[IMG: a]\n\n[IMG: b]\n\n다음 글', [0, 1]), '글\n\n다음 글');
+  assert.equal(removeImageSlots('글\n\n[IMG: a]\n', [0]), '글\n');
+  // 윈도우 줄바꿈
+  assert.equal(removeImageSlots('글\r\n\r\n[IMG: a]\r\n\r\n다음 글', [0]), '글\n\n다음 글');
+});
+
+test('이미지 자리 지우기: 지울 것이 없으면 본문을 그대로 돌려준다', () => {
+  assert.equal(removeImageSlots(SLOT_BODY, []), SLOT_BODY);
+  assert.equal(removeImageSlots(SLOT_BODY, [99]), SLOT_BODY);
+  assert.equal(removeImageSlots('자리가 없는 글\r\n둘째 줄', [0]), '자리가 없는 글\r\n둘째 줄');
+});
+
+test('이미지 자리 지우기: 골라 둔 사진의 순서 번호를 다시 매긴다', () => {
+  const chosen = new Map([[0, 'a'], [2, 'c'], [3, 'd'], [5, 'f']]);
+  assert.deepEqual([...shiftAfterRemoval(chosen, [1])], [[0, 'a'], [1, 'c'], [2, 'd'], [4, 'f']]);
+  assert.deepEqual([...shiftAfterRemoval(chosen, [2])], [[0, 'a'], [2, 'd'], [4, 'f']]);
+  assert.deepEqual([...shiftAfterRemoval(chosen, [1, 4])], [[0, 'a'], [1, 'c'], [2, 'd'], [3, 'f']]);
+  assert.deepEqual([...shiftAfterRemoval(chosen, [0, 2, 3, 5])], []);
+  assert.deepEqual([...shiftAfterRemoval(chosen, [])], [...chosen]);
+  // 사진을 고르지 않은 자리만 지우면, 고른 사진은 앞에서부터 차례로 남는다.
+  assert.deepEqual([...shiftAfterRemoval(chosen, [1, 4])].map(([i]) => i), [0, 1, 2, 3]);
 });
