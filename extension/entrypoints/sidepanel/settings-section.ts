@@ -131,9 +131,12 @@ function providerCard(provider: LLMProvider): HTMLElement {
 }
 
 export function createSettingsSection(): HTMLElement {
+  // data-setup 은 처음 준비 화면에서 [로그인하기], [AI 키 넣기]를 눌렀을 때 찾아갈 자리다 (main.ts).
+  const account = createAccountCard();
+  account.setAttribute('data-setup', 'login');
   return h('div', { class: 'stack' },
-    createAccountCard(),
-    h('section', { class: 'card' },
+    account,
+    h('section', { class: 'card', 'data-setup': 'ai' },
       h('h2', null, 'AI 키'),
       h('p', { class: 'hint' }, '쓰고 싶은 AI 하나만 넣어도 돼요. 키를 붙여넣고 [확인]을 누르면 쓸 수 있는 모델을 보여 줘요. 확인에는 돈이 들지 않아요.'),
       h('p', { class: 'hint small' }, '모델 목록은 회사에서 그때그때 받아 와요. 일주일이 지나면 패널을 열 때 자동으로 새로 받고, 지금 받으려면 [확인]을 눌러요.'),

@@ -73,7 +73,16 @@ const SAMPLE_CARD: Card = {
   body_text: '설명 글이 이어져요.',
 };
 
-export function createCardMaker(deps: CardMakerDeps): HTMLElement {
+export interface CardMaker {
+  element: HTMLElement;
+  /**
+   * 지금의 모양과 크기로 카드를 만들어 바로 글에 넣는다. AI로 다듬지 않는다 (돈이 들지 않는다).
+   * 넣기 화면의 "소제목마다 요약 카드도 넣기"가 쓴다. 넣지 못했으면 까닭을 problem 에 적는다.
+   */
+  quick(): Promise<{ placed: number; lost: number; problem: string }>;
+}
+
+export function createCardMaker(deps: CardMakerDeps): CardMaker {
   let options: CardOptions = { ...DEFAULT_OPTIONS };
   let items: CardItem[] = [];
 
@@ -259,78 +268,111 @@ export function createCardMaker(deps: CardMakerDeps): HTMLElement {
     }
   }
 
+  const NO_TEXT = '제목과 본문을 먼저 적어 주세요. 카드는 제목과 본문의 소제목으로 만들어요.';
+  const NO_CARDS = '만들 카드가 없어요. 본문에 소제목([h2] 또는 ##)이 있어야 소제목마다 카드를 만들어요.';
+
+  /**
+   * 제목과 본문으로 카드를 만든다 (목록에 올리지는 않는다).
+   * made 가 null 이면 제목이나 본문이 비어 있는 것이다.
+   */
+  async function build(useAi: boolean): Promise<{ made: CardItem[] | null; note: string; noHeadings: boolean }> {
+    await loadCardFont();
+    const title = deps.getTitle().trim();
+    const body = deps.getBody();
+    if (!title || !body.trim()) return { made: null, note: '', noHeadings: false };
+    // 카드의 문구는 이미지 자리와 확장에만 있는 꾸밈 표시를 뺀 글로 만든다. 표시가 카드에 찍히지 않게 한다.
+    const source = cardSource(body);
+    const shape = bodyShape(source);
+    const built = buildCards({ title, body: source });
+    let cards = built.cards;
+    let note = '';
+    if (useAi && shape !== 'paragraphs' && built.usedSections.length > 0) {
+      say('AI가 카드의 문구를 다듬는 중이에요…');
+      ({ cards, note } = await rewriteWithAi(title, built));
+    }
+    const chosen = blogCards({ cards, usedSections: built.usedSections }, shape, options.includeCover);
+    const anchors = built.cards.filter((card) => card.type === 'content').map((card) => (card.type === 'content' ? card.heading : ''));
+    let n = 0;
+    const made = chosen.map((card) => ({ card: { ...card }, anchor: card.type === 'content' ? (anchors[n++] ?? '') : '', included: true }));
+    return { made, note, noHeadings: shape === 'paragraphs' };
+  }
+
+  /** 카드를 그림으로 그려 글의 사진 자리에 넣는다. lost 는 본문에서 소제목을 찾지 못해 넣지 못한 장수다 */
+  async function place(picked: CardItem[]): Promise<{ placed: number; lost: number }> {
+    await loadCardFont();
+    const slotCards: SlotCard[] = picked.map((item) =>
+      item.card.type === 'cover'
+        ? { kind: 'cover', alt: item.card.main_title }
+        : { kind: 'content', anchor: item.anchor, alt: item.card.type === 'content' ? item.card.heading : '' },
+    );
+    const slotted = applyCardSlots(deps.getBody(), slotCards);
+    const images = new Map<string, PreparedImage>();
+    const currentStyle = style();
+    const numbers = known();
+    let lost = 0;
+    for (const [index, item] of picked.entries()) {
+      const name = slotted.names[index];
+      if (!name) {
+        lost += 1;
+        continue;
+      }
+      const label = item.card.type === 'cover' ? '표지 카드' : `카드: ${item.anchor}`;
+      images.set(name, await cardToImage(item.card, currentStyle, index + 1, label, numbers));
+    }
+    deps.apply(slotted.body, images);
+    return { placed: images.size, lost };
+  }
+
   makeButton.addEventListener('click', () =>
     guarded(makeButton, (m) => say(m, 'bad'), async () => {
       readOptions();
       sayApply('');
-      await loadCardFont();
-      const title = deps.getTitle().trim();
-      const body = deps.getBody();
-      if (!title || !body.trim()) {
-        say('제목과 본문을 먼저 적어 주세요. 카드는 제목과 본문의 소제목으로 만들어요.', 'warn');
+      const { made, note, noHeadings } = await build(options.useAi);
+      if (!made) {
+        say(NO_TEXT, 'warn');
         return;
       }
-      // 카드의 문구는 이미지 자리와 확장에만 있는 꾸밈 표시를 뺀 글로 만든다. 표시가 카드에 찍히지 않게 한다.
-      const source = cardSource(body);
-      const shape = bodyShape(source);
-      const built = buildCards({ title, body: source });
-      let cards = built.cards;
-      let note = '';
-      if (options.useAi && shape !== 'paragraphs' && built.usedSections.length > 0) {
-        say('AI가 카드의 문구를 다듬는 중이에요…');
-        ({ cards, note } = await rewriteWithAi(title, built));
-      }
-      const chosen = blogCards({ cards, usedSections: built.usedSections }, shape, options.includeCover);
-      const anchors = built.cards.filter((card) => card.type === 'content').map((card) => (card.type === 'content' ? card.heading : ''));
-      let n = 0;
-      items = chosen.map((card) => ({ card: { ...card }, anchor: card.type === 'content' ? (anchors[n++] ?? '') : '', included: true }));
+      items = made;
       drawList();
       if (items.length === 0) {
-        say('만들 카드가 없어요. 본문에 소제목([h2] 또는 ##)이 있어야 소제목마다 카드를 만들어요.', 'warn');
+        say(NO_CARDS, 'warn');
         return;
       }
       const contents = items.filter((item) => item.card.type === 'content').length;
-      const noHeadings = shape === 'paragraphs' ? ' 본문에 소제목이 없어서 표지 카드만 만들었어요.' : '';
-      say(`카드 ${items.length}장을 만들었어요 (표지 ${items.length - contents}장, 소제목 카드 ${contents}장).${note}${noHeadings} 글을 읽어 보고 고친 뒤 카드들 아래의 [카드를 글에 넣기]를 눌러 주세요.`, 'ok');
+      const only = noHeadings ? ' 본문에 소제목이 없어서 표지 카드만 만들었어요.' : '';
+      say(`카드 ${items.length}장을 만들었어요 (표지 ${items.length - contents}장, 소제목 카드 ${contents}장).${note}${only} 글을 읽어 보고 고친 뒤 카드들 아래의 [카드를 글에 넣기]를 눌러 주세요.`, 'ok');
     }),
   );
 
   applyButton.addEventListener('click', () =>
     guarded(applyButton, (m) => sayApply(m, 'bad'), async () => {
       readOptions();
-      await loadCardFont();
       const picked = items.filter((item) => item.included);
       if (picked.length === 0) {
         sayApply('넣을 카드를 하나 이상 골라 주세요.', 'warn');
         return;
       }
-      const slotCards: SlotCard[] = picked.map((item) =>
-        item.card.type === 'cover'
-          ? { kind: 'cover', alt: item.card.main_title }
-          : { kind: 'content', anchor: item.anchor, alt: item.card.type === 'content' ? item.card.heading : '' },
-      );
-      const slotted = applyCardSlots(deps.getBody(), slotCards);
-      const images = new Map<string, PreparedImage>();
-      const currentStyle = style();
-      const numbers = known();
-      let lost = 0;
-      for (const [index, item] of picked.entries()) {
-        const name = slotted.names[index];
-        if (!name) {
-          lost += 1;
-          continue;
-        }
-        const label = item.card.type === 'cover' ? '표지 카드' : `카드: ${item.anchor}`;
-        images.set(name, await cardToImage(item.card, currentStyle, index + 1, label, numbers));
-      }
-      deps.apply(slotted.body, images);
+      const { placed, lost } = await place(picked);
       sayApply(
-        `카드 ${images.size}장을 글의 사진 자리에 넣었어요. [채우기]를 누르면 글과 함께 올라가요.` +
+        `카드 ${placed}장을 글의 사진 자리에 넣었어요. [네이버 글쓰기에 넣기]를 누르면 글과 함께 올라가요.` +
           (lost > 0 ? ` ${lost}장은 본문에서 소제목을 찾지 못해 넣지 못했어요 (본문을 고쳤다면 카드를 다시 만들어 주세요).` : ''),
         lost > 0 ? 'warn' : 'ok',
       );
     }),
   );
+
+  async function quick(): Promise<{ placed: number; lost: number; problem: string }> {
+    const { made } = await build(false);
+    if (!made) return { placed: 0, lost: 0, problem: NO_TEXT };
+    if (made.length === 0) return { placed: 0, lost: 0, problem: NO_CARDS };
+    // 만든 카드는 목록에도 올려 둔다. [블로그용 카드 만들기]를 열면 무엇이 들어갔는지 보고 고칠 수 있다.
+    items = made;
+    drawList();
+    const result = await place(items);
+    say(`카드 ${items.length}장을 만들어 글에 넣었어요. 고치고 싶으면 아래에서 고친 뒤 [카드를 글에 넣기]를 눌러 주세요.`, 'ok');
+    sayApply('');
+    return { ...result, problem: '' };
+  }
 
   for (const el of [sizeSelect, brandInput, coverCheck, aiCheck]) {
     el.addEventListener('change', () => {
@@ -379,5 +421,5 @@ export function createCardMaker(deps: CardMakerDeps): HTMLElement {
       if (items.length > 0) drawList();
     });
   });
-  return root;
+  return { element: root, quick };
 }

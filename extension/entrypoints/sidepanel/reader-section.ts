@@ -287,7 +287,7 @@ export function createReaderSection(): HTMLElement {
     h('section', { class: 'card' },
       h('h2', null, '에디터 읽기 (점검용)'),
       h('p', { class: 'hint' },
-        '채우기가 안 될 때 쓰는 점검 도구예요. 네이버 블로그 글쓰기 화면을 연 탭에서 눌러 주세요. 읽기만 하고, 글을 바꾸거나 저장하지 않아요.',
+        '글이 잘 안 들어갈 때 쓰는 점검 도구예요. 네이버 블로그 글쓰기 화면을 연 탭에서 눌러 주세요. 읽기만 하고, 글을 바꾸거나 저장하지 않아요.',
       ),
       h('div', { class: 'buttons' }, readButton, sampleButton, copyButton),
       statusLine,

@@ -226,7 +226,7 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
       const where = outcome.step_id !== null ? `${numberOf(outcome.step_id)}단계` : '';
       const extra = notes.length > 0 ? ' ' + notes.join(' ') : '';
       if (outcome.stop === 'done') {
-        say('모든 단계를 끝냈어요. 단계를 눌러 결과를 읽어 보고, 본문이 있는 단계에서 [채우기로 보내기]를 눌러 주세요.' + extra, 'ok');
+        say('모든 단계를 끝냈어요. 단계를 눌러 결과를 읽어 보고, 본문이 있는 단계에서 [넣기로 보내기]를 눌러 주세요.' + extra, 'ok');
       } else if (outcome.stop === 'stopped') {
         say(`${where}에서 멈췄어요. [이어서 끝까지 돌리기]를 누르면 멈춘 곳부터 이어서 해요.`, 'warn');
       } else if (outcome.stop === 'truncated') {
@@ -457,7 +457,7 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
 
   function outputTools(output: string): HTMLElement {
     const copy = h('button', { type: 'button' }, '결과 복사');
-    const fill = h('button', { type: 'button' }, '채우기로 보내기');
+    const fill = h('button', { type: 'button' }, '넣기로 보내기');
     copy.addEventListener('click', () => {
       void navigator.clipboard.writeText(output).then(
         () => say('결과를 복사했어요.', 'ok'),
@@ -696,7 +696,7 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
         run.mode === 'api' ? h('label', { class: 'labeled' }, h('span', { class: 'label' }, '쓸 AI'), picker.element) : null,
         chips,
         run.status === 'completed'
-          ? h('p', { class: 'message ok' }, '모든 단계가 끝났어요. 본문이 있는 단계를 눌러 [채우기로 보내기]를 눌러 주세요.')
+          ? h('p', { class: 'message ok' }, '모든 단계가 끝났어요. 본문이 있는 단계를 눌러 [넣기로 보내기]를 눌러 주세요.')
           : null,
         resumeBox,
         h('p', { class: 'hint small' }, 'AI가 적어 준 출처와 숫자는 실제와 다를 수 있어요. 올리기 전에 직접 확인해 주세요.'),

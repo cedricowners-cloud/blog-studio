@@ -254,15 +254,128 @@ input.swatch {
   gap: 12px;
 }
 
+/* 맨 위의 줄: 단계 띠(1 주제 · 2 글 · 3 넣기)와 [더 보기], 그 아래에 더 보기 안의 화면들 */
 .tabs {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
   gap: 4px;
   position: sticky;
   top: 0;
   z-index: 2;
   padding: 6px 0;
   background: var(--bg);
+}
+
+.steps-row,
+.more-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.step {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 4px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.step-no {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.step.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.more-toggle {
+  flex: 0 0 auto;
+  padding: 7px 8px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.more-toggle::after {
+  content: ' ▾';
+}
+
+.more-toggle.on::after {
+  content: ' ▴';
+}
+
+/* 처음 준비 화면에서 설정의 그 자리로 갈 때, 위에 붙어 있는 줄에 가리지 않게 한다 */
+[data-setup] {
+  scroll-margin-top: calc(var(--tabs-h, 44px) + 8px);
+}
+
+/* 처음 준비 화면: 할 일 두 가지 */
+.setup-item {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 0 0 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.setup-no {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--accent);
+  border-radius: 50%;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.setup-item.done .setup-no {
+  border-color: var(--ok);
+  background: var(--ok);
+  color: var(--card);
+}
+
+.setup-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.setup-body .label,
+.setup-body .hint {
+  margin: 0 0 4px;
+}
+
+.setup-body .buttons {
+  margin-top: 6px;
+}
+
+/* 주제 아래의 한눈 요약: 줄 사이를 좁게 */
+.notice > .hint.small {
+  margin: 0 0 4px;
+}
+
+.notice > .buttons {
+  gap: 12px;
 }
 
 .tab {

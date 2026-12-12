@@ -1,10 +1,14 @@
 import { llmGenerate, resolveMaxTokens } from '../../lib/llm/client';
+import { PROVIDER_GUIDES } from '../../lib/llm/providers';
+import { hasAdKeys, keywordTool } from '../../lib/naver/api';
+import { autoKeywords, coreWords, keywordKey, topicWords, wordKeywords, type AutoKeywords } from '../../lib/naver/pick';
 import type { PromptPack } from '../../lib/prompts/pack';
 import {
   addUsage,
   EMPTY_BASKET,
   loadBasket,
   loadHistory,
+  loadNaverKeys,
   loadPack,
   loadWriteForm,
   onStoreChange,
@@ -29,15 +33,46 @@ import {
 } from '../../lib/writer/types';
 import { createAiPicker } from './ai-picker';
 import { errorText, field, guarded, h, num, option, seconds, setMessage } from './dom';
+import { createSetupCard, setupDone, type SetupState, type SetupTarget } from './setup-section';
 
 // 글쓰기 화면: 글쓰기 방식 6개 중 하나로 글을 만든다. 웹의 "글 생성"과 같은 프롬프트, 같은 검사를 쓴다.
 // 프롬프트 맨 뒤에는 확장에만 있는 본문 서식 안내가 붙는다 (줄 나누기, 꾸밈 표시).
 // 다른 점: AI를 내 키로 직접 부른다. 업종 설정과 상위 글 조사는 아직 없다 (로그인을 붙인 뒤에 넣는다).
+//
+// 화면은 둘로 나뉜다 (단계 띠의 1 주제, 2 글. main.ts).
+//   주제 화면  주제만 적고 [글 만들기]를 누른다. 방식, 키워드, 독자 같은 칸은 [자세히 정하기] 안에 있다.
+//              키워드 칸이 비어 있으면 주제를 보고 골라 준다 (lib/naver/pick.ts). 고른 것은 화면에 보여 주고 바꿀 수 있다.
+//   글 화면    만든 글을 읽고, 제목을 고르고, 넣기 단계로 보낸다. 전에 만든 글도 여기서 다시 연다.
+// 프롬프트나 AI 키가 아직 없으면 두 화면 대신 처음 준비 화면이 나온다 (setup-section.ts).
+
+export type WriteView = 'topic' | 'post';
 
 export interface WriteDeps {
   sendToFill: (title: string, body: string) => void;
   openSettings: () => void;
+  /** 처음 준비 화면에서 누른 일을 하러 설정의 그 자리로 간다 */
+  openSetup: (target: SetupTarget) => void;
   openResearch: () => void;
+  /** 글을 다 만들었을 때 글 화면으로 넘긴다 */
+  showView: (view: WriteView) => void;
+}
+
+export interface WriteSection {
+  element: HTMLElement;
+  setView(view: WriteView): void;
+}
+
+/** [자세히 정하기]를 펴 두었는지 기억하는 자리 */
+const ADVANCED_MEMORY = 'blogStudioWriteMore';
+
+/** 키워드를 확장이 골라 준 기록. 주제가 바뀌었을 때 다시 골라도 되는지 아는 데 쓴다 (사람이 고친 키워드는 건드리지 않는다) */
+interface AutoPick {
+  topic: string;
+  main: string;
+  subs: string;
+  /** 메인 키워드의 한 달 검색 수. 네이버에 묻지 못했으면 null */
+  volume: number | null;
+  how: 'naver' | 'words';
 }
 
 const AWARENESS_LABELS: Record<AwarenessLevel, string> = {
@@ -75,26 +110,37 @@ interface ShownPost {
   suggestions?: Record<string, unknown>;
 }
 
-export function createWriteSection(deps: WriteDeps): HTMLElement {
+export function createWriteSection(deps: WriteDeps): WriteSection {
   let pack: PromptPack | null = null;
   let stopper: AbortController | null = null;
+  let view: WriteView = 'topic';
+  /** 처음 준비(프롬프트, AI 키)가 어디까지 됐는지. 아직 읽지 못했으면 null */
+  let setup: SetupState | null = null;
+  /** [AI 키 없이 써 보기]를 눌렀는지. 프롬프트만 복사해서 쓸 수 있다 */
+  let skipSetup = false;
+  let auto: AutoPick | null = null;
   /** 자료 탭에서 고른 키워드와 참고 자료 */
   let basket: ResearchBasket = { ...EMPTY_BASKET };
   /** 칸에 옮겨 적은 마지막 [글쓰기에 넣기]의 때. 같은 것을 두 번 옮겨 적지 않는다 */
   let basketApplied: string | null = null;
   const basketBox = h('div', { class: 'notice' });
 
-  const needPack = h('section', { class: 'card' },
-    h('h2', null, '글쓰기'),
-    h('p', { class: 'message warn' }, '프롬프트가 아직 없어요. 설정에서 로그인하면 받아 와요.'),
-  );
-  const toSettings = h('button', { type: 'button', class: 'primary' }, '설정 열기');
-  toSettings.addEventListener('click', deps.openSettings);
-  needPack.append(h('div', { class: 'buttons' }, toSettings));
+  const setupCard = createSetupCard({
+    open: deps.openSetup,
+    onState: (state) => {
+      setup = state;
+      layout();
+      drawSummary();
+    },
+    onSkip: () => {
+      skipSetup = true;
+      layout();
+    },
+  });
 
   // 입력 칸
   const methodSelect = h('select', { class: 'field' });
-  const topic = h('input', { type: 'text', class: 'field', placeholder: '예: 2026 소상공인 혁신성장촉진자금 신청 방법' });
+  const topic = h('input', { type: 'text', class: 'field', 'aria-label': '주제', placeholder: '예: 2026 소상공인 혁신성장촉진자금 신청 방법' });
   const mainKeyword = h('input', { type: 'text', class: 'field', placeholder: '예: 혁신성장촉진자금' });
   const subKeywords = h('input', { type: 'text', class: 'field', placeholder: '쉼표로 나눠 적어요. 예: 정책자금 신청, 융자 한도' });
   const awareness = h('select', { class: 'field' }, ...AWARENESS_LEVELS.map((v) => option(v, AWARENESS_LABELS[v], v === 'L2')));
@@ -126,6 +172,24 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
   const resultBox = h('div', { class: 'stack' });
   const historyBox = h('div', null);
   stopButton.hidden = true;
+
+  // 주제 아래에 보여 주는 한눈 요약: 어떤 방식으로, 어떤 키워드로 만들지
+  const methodLine = h('p', { class: 'hint small' });
+  const keywordLine = h('p', { class: 'hint small' });
+  const repickButton = h('button', { type: 'button', class: 'link' }, '키워드 다시 고르기');
+  const editButton = h('button', { type: 'button', class: 'link' }, '직접 정하기');
+  const summaryBox = h('div', { class: 'notice' }, methodLine, keywordLine, h('div', { class: 'buttons' }, repickButton, editButton));
+
+  // 글 화면에 아직 보여 줄 글이 없을 때
+  const emptyText = h('p', { class: 'hint' });
+  const toTopic = h('button', { type: 'button', class: 'primary' }, '주제 적으러 가기');
+  toTopic.addEventListener('click', () => deps.showView('topic'));
+  const emptyPost = h('section', { class: 'card' }, h('h2', null, '만든 글'), emptyText, h('div', { class: 'buttons' }, toTopic));
+  function drawEmpty(): void {
+    emptyPost.hidden = resultBox.childElementCount > 0;
+    emptyText.textContent = stopper ? '글을 만들고 있어요. 다 되면 여기에 보여 드려요.' : '아직 만든 글이 없어요. 주제를 적고 [글 만들기]를 눌러 주세요.';
+    toTopic.textContent = stopper ? '만드는 것 보러 가기' : '주제 적으러 가기';
+  }
   // 받아 둔 묶음에 본문 서식 안내가 없으면(예전 묶음) 알려 준다. 글은 만들 수 있지만 문단이 한 줄에 통째로 나온다.
   const oldPackNote = h('p', { class: 'message warn' }, '받아 둔 프롬프트가 예전 것이라 줄 나누기와 꾸밈 안내 없이 글을 만들어요. 설정에서 [프롬프트 새로 받기]를 눌러 주세요.');
   oldPackNote.hidden = true;
@@ -151,11 +215,118 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
   function remember(): void {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      void saveWriteForm(Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value])));
+      const form = Object.fromEntries(Object.entries(inputs).map(([k, el]) => [k, el.value]));
+      if (auto) Object.assign(form, { autoTopic: auto.topic, autoMain: auto.main, autoSubs: auto.subs, autoVolume: auto.volume === null ? '' : String(auto.volume), autoHow: auto.how });
+      void saveWriteForm(form);
     }, 400);
   }
-  for (const el of Object.values(inputs)) el.addEventListener('input', remember);
+  for (const el of Object.values(inputs)) {
+    el.addEventListener('input', () => {
+      remember();
+      drawSummary();
+    });
+  }
   methodSelect.addEventListener('change', drawFactsHint);
+
+  // ───────── 키워드 골라 주기 ─────────
+
+  /** 키워드 칸에 있는 것이 확장이 골라 준 그대로인지 */
+  const stillAuto = (): boolean => !!auto && mainKeyword.value.trim() === auto.main && subKeywords.value.trim() === auto.subs;
+
+  function drawSummary(): void {
+    const method = pack ? findMethod(pack, Number(methodSelect.value)) : undefined;
+    const ai = picker.current();
+    methodLine.textContent = `글쓰기 방식: ${method ? `${method.id}. ${method.label}` : '고르지 않음'}` + (ai ? ` · AI: ${PROVIDER_GUIDES[ai.provider].name}` : '');
+
+    const topicNow = topic.value.trim();
+    const main = mainKeyword.value.trim();
+    const subs = subKeywords.value.trim();
+    let text: string;
+    let warn = false;
+    if (!main && !subs) {
+      text = setup?.hasNaver
+        ? '키워드: [글 만들기]를 누르면 네이버 검색 수를 보고 골라 드려요.'
+        : '키워드: [글 만들기]를 누르면 주제의 낱말로 골라 드려요. 네이버 키가 있으면 검색 수를 보고 골라요.';
+    } else {
+      text = `키워드: ${main || '(메인 없음)'} · ${subs || '(서브 없음)'}`;
+      if (stillAuto() && auto) {
+        text +=
+          auto.how === 'naver'
+            ? ` — 네이버 검색 수를 보고 골랐어요${auto.volume === null ? '' : ` (메인은 한 달에 ${num(auto.volume)}번 검색)`}.`
+            : ' — 주제의 낱말로 골랐어요.';
+        if (topicNow && auto.topic !== topicNow) text += ' 주제가 바뀌었어요. [글 만들기]를 누르면 다시 골라요.';
+      } else if (topicNow) {
+        // 사람이 정한 키워드는 그대로 쓴다. 다만 전에 쓰던 키워드가 남아 있는 것일 수 있어서, 주제와 겹치는 낱말이 없으면 알려 준다.
+        // 메인 키워드가 그렇거나, 서브 키워드가 하나도 주제와 겹치지 않을 때다.
+        const core = coreWords(topicWords(topicNow)).map((word) => word.toLowerCase());
+        const topicKey = keywordKey(topicNow);
+        const off = (keyword: string): boolean => {
+          const key = keywordKey(keyword);
+          return !core.some((word) => key.includes(word)) && !topicKey.includes(key);
+        };
+        const subList = subs.split(',').map((sub) => sub.trim()).filter(Boolean);
+        warn = core.length > 0 && ((!!main && off(main)) || (subList.length > 0 && subList.every(off)));
+        if (warn) text += ' — 주제와 키워드가 달라 보여요. 전에 쓰던 키워드라면 [키워드 다시 고르기]를 눌러 주세요.';
+      }
+    }
+    keywordLine.textContent = text;
+    keywordLine.className = warn ? 'hint small warn' : 'hint small';
+  }
+
+  /**
+   * 키워드 칸이 비어 있으면 주제를 보고 채운다. 확장이 골라 둔 것이 그대로 있고 주제만 바뀌었으면 다시 고른다.
+   * 사람이 적은 키워드는 바꾸지 않는다 (force 는 [키워드 다시 고르기]를 눌렀을 때).
+   * 돌려주는 값: 알려 줄 말. 고르지 않았으면 빈 글자.
+   */
+  async function ensureKeywords(force: boolean, signal?: AbortSignal): Promise<string> {
+    const topicNow = topic.value.trim();
+    if (!topicNow) return '';
+    const main = mainKeyword.value.trim();
+    const subs = subKeywords.value.trim();
+    const replace = force || (stillAuto() && auto?.topic !== topicNow);
+    if (!replace && main && subs) return '';
+
+    let picked: AutoKeywords | null = null;
+    let how: AutoPick['how'] = 'words';
+    let trouble = '';
+    const keys = await loadNaverKeys();
+    if (hasAdKeys(keys)) {
+      try {
+        picked = await autoKeywords(topicNow, (hints) => keywordTool(keys, hints, { signal }));
+        how = 'naver';
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        trouble = ` 네이버에 묻지 못해서 주제의 낱말로 골랐어요 (${errorText(err)}).`;
+      }
+    }
+    picked ??= wordKeywords(topicNow);
+    if (!picked) return '';
+
+    if (replace || !main) mainKeyword.value = picked.main;
+    if (replace || !subs) subKeywords.value = picked.subs.join(', ');
+    auto = { topic: topicNow, main: mainKeyword.value.trim(), subs: subKeywords.value.trim(), volume: how === 'naver' ? picked.mainVolume : null, how };
+    remember();
+    drawSummary();
+    return `키워드를 골랐어요: ${auto.main} · ${auto.subs}.${trouble}`;
+  }
+
+  repickButton.addEventListener('click', () =>
+    guarded(repickButton, (m) => say(m, 'bad'), async () => {
+      if (!topic.value.trim()) {
+        say('주제를 먼저 적어 주세요.', 'warn');
+        topic.focus();
+        return;
+      }
+      say('주제에 맞는 키워드를 고르고 있어요…');
+      const note = await ensureKeywords(true);
+      say(note ? `${note} 마음에 들지 않으면 [직접 정하기]로 바꿔 주세요.` : '주제에서 키워드로 쓸 낱말을 찾지 못했어요. [직접 정하기]로 적어 주세요.', note ? 'ok' : 'warn');
+    }),
+  );
+
+  editButton.addEventListener('click', () => {
+    advanced.open = true;
+    mainKeyword.focus();
+  });
 
   function parseFacts(): Record<string, unknown> | undefined {
     const text = facts.value.trim();
@@ -222,6 +393,7 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
       }
       if (basket.subs.length > 0) subKeywords.value = basket.subs.join(', ');
       remember();
+      drawSummary();
     }
     drawBasket();
   }
@@ -233,7 +405,7 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
     const counter = h('p', { class: 'hint small' });
     const drawCounter = () => {
       const marks = countNeedsCheck(bodyArea.value);
-      counter.textContent = `본문 ${num(bodyArea.value.length)}자` + (marks > 0 ? ` · "확인 필요" 표시 ${marks}곳. 채우기 전에 직접 확인해서 고쳐 주세요.` : '');
+      counter.textContent = `본문 ${num(bodyArea.value.length)}자` + (marks > 0 ? ` · "확인 필요" 표시 ${marks}곳. 네이버에 넣기 전에 직접 확인해서 고쳐 주세요.` : '');
       counter.className = marks > 0 ? 'hint small warn' : 'hint small';
     };
     bodyArea.addEventListener('input', drawCounter);
@@ -252,7 +424,7 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
       }),
     );
 
-    const fillButton = h('button', { type: 'button', class: 'primary' }, '채우기로 보내기');
+    const fillButton = h('button', { type: 'button', class: 'primary' }, '다음: 네이버에 넣기');
     const copyButton = h('button', { type: 'button' }, '본문 복사');
     const note = h('p', { class: 'message' });
     fillButton.addEventListener('click', () => deps.sendToFill(titleInput.value.trim(), bodyArea.value));
@@ -283,13 +455,15 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
     }
 
     if (post.body) {
-      if (post.titles.length > 0) card.append(h('p', { class: 'label' }, '제목 고르기'));
+      if (post.titles.length > 0) card.append(h('p', { class: 'label' }, '제목을 하나 골라 주세요'));
       card.append(
         titleChoices,
         titleInput,
+        h('p', { class: 'label' }, '본문 (여기서 고쳐도 돼요)'),
         bodyArea,
         counter,
         h('div', { class: 'buttons' }, fillButton, copyButton),
+        h('p', { class: 'hint small' }, '다음 단계에서 네이버 글쓰기 화면에 넣어요. 발행은 네이버에서 직접 눌러요.'),
         note,
       );
     }
@@ -316,6 +490,7 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
       );
     }
     resultBox.append(card);
+    drawEmpty();
   }
 
   function showLoop(loop: LoopResult): ShownPost {
@@ -390,7 +565,7 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
                   failed: [],
                   notes: [`${post.created_at.slice(0, 16).replace('T', ' ')} · ${post.method_label} · 모델 ${post.model}`],
                 });
-                resultBox.scrollIntoView({ behavior: 'smooth' });
+                deps.showView('post');
               });
               return h('li', null, open, h('span', { class: 'hint small' }, ` · ${post.created_at.slice(5, 10)} · ${post.method_label}`));
             }),
@@ -400,12 +575,20 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
     );
   }
 
+  /** 칸에 빠진 것이 있으면 알려 주고 false 를 돌려준다. 빠진 칸은 [자세히 정하기] 안에 있을 수 있어서 펴 준다 */
+  function inputReady(activePack: PromptPack, input: BlogGenerationInput): boolean {
+    const problems = checkInput(activePack, input);
+    if (problems.length === 0) return true;
+    say(problems.join(' '), 'warn');
+    advanced.open = true;
+    return false;
+  }
+
   async function make(): Promise<void> {
     if (!pack) return;
-    const input = readInput();
-    const problems = checkInput(pack, input);
-    if (problems.length > 0) {
-      say(problems.join(' '), 'warn');
+    if (!topic.value.trim()) {
+      say('주제를 적어 주세요.', 'warn');
+      topic.focus();
       return;
     }
     const ai = picker.current();
@@ -420,15 +603,25 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
     let attempt = 1;
     let chars = 0;
     let waiting = '';
+    let picked = '';
     const draw = () =>
-      say(`${attempt}번째 시도 · ${waiting || (chars > 0 ? `받은 글 ${num(chars)}자` : 'AI가 생각하는 중')} · ${seconds(Date.now() - startedAt)} · 만드는 동안 이 창을 닫지 마세요`);
-    const ticker = setInterval(draw, 1000);
+      say(`${picked ? picked + ' ' : ''}${attempt}번째 시도 · ${waiting || (chars > 0 ? `받은 글 ${num(chars)}자` : 'AI가 생각하는 중')} · ${seconds(Date.now() - startedAt)} · 만드는 동안 이 창을 닫지 마세요`);
+    let ticker: ReturnType<typeof setInterval> | undefined;
     makeButton.disabled = true;
+    repickButton.disabled = true;
     stopButton.hidden = false;
-    resultBox.replaceChildren();
-    draw();
 
     try {
+      // 키워드 칸이 비어 있으면 먼저 골라 채운다. 돈이 들지 않는다 (네이버에 묻거나, 주제의 낱말을 쓴다).
+      say('주제에 맞는 키워드를 고르고 있어요…');
+      picked = await ensureKeywords(false, stopper.signal);
+      const input = readInput();
+      if (!inputReady(activePack, input)) return;
+
+      resultBox.replaceChildren();
+      drawEmpty();
+      ticker = setInterval(draw, 1000);
+      draw();
       const loop = await run(activePack, input, {
         generate: async (prompt, n) => {
           attempt = n;
@@ -476,14 +669,18 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
         } satisfies WrittenPost);
         await drawHistory();
       }
-      say(shown.body ? '다 만들었어요. 아래에서 읽어 보고 [채우기로 보내기]를 눌러 주세요.' : '글을 만들지 못했어요.', shown.body ? 'ok' : 'bad');
+      say(shown.body ? '다 만들었어요. [2 글]에서 읽어 보고 [다음: 네이버에 넣기]를 눌러 주세요.' : '글을 만들지 못했어요. [2 글]에서 까닭을 볼 수 있어요.', shown.body ? 'ok' : 'bad');
+      // 만든 글(또는 못 만든 까닭)을 보여 주는 화면으로 넘긴다.
+      deps.showView('post');
     } catch (err) {
       say(errorText(err), 'bad');
     } finally {
       clearInterval(ticker);
       stopper = null;
       makeButton.disabled = false;
+      repickButton.disabled = false;
       stopButton.hidden = true;
+      drawEmpty();
     }
   }
 
@@ -493,12 +690,9 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
   promptButton.addEventListener('click', () =>
     guarded(promptButton, (m) => say(m, 'bad'), async () => {
       if (!pack) return;
+      await ensureKeywords(false);
       const input = readInput();
-      const problems = checkInput(pack, input);
-      if (problems.length > 0) {
-        say(problems.join(' '), 'warn');
-        return;
-      }
+      if (!inputReady(pack, input)) return;
       const prompt = buildWritePrompt(pack, input);
       await navigator.clipboard.writeText(prompt);
       say(`프롬프트를 복사했어요 (${num(prompt.length)}자). ChatGPT나 Claude 화면에 붙여넣어 직접 써도 돼요.`, 'ok');
@@ -510,40 +704,69 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
     if (stopper) event.preventDefault();
   });
 
-  const form = h('section', { class: 'card' },
-    h('h2', null, '글쓰기'),
-    h('p', { class: 'hint' }, '웹의 글 만들기와 같은 프롬프트로, 내 AI 키를 써서 만들어요.'),
+  // 주제만 적어도 되게, 나머지 칸은 접어 둔다. 펴 두었으면 다음에도 펴져 있다.
+  const advanced = h('details', { class: 'more' },
+    h('summary', null, '자세히 정하기 (방식, 키워드, 독자)'),
     field('글쓰기 방식', methodSelect),
-    field('주제', topic),
-    field('메인 키워드', mainKeyword),
+    field('메인 키워드', mainKeyword, '비워 두면 주제를 보고 골라 드려요.'),
     field('서브 키워드', subKeywords),
     field('독자 단계', awareness),
     field('글을 읽는 사람', persona, '비워 두면 웹과 같은 기본값을 써요.'),
     field('글쓴이의 말투', authorPersona),
     h('label', { class: 'labeled' }, h('span', { class: 'label' }, '사실 자료'), facts, factsHint),
     h('div', { class: 'buttons' }, templateButton),
-    basketBox,
     h('details', { class: 'more' },
-      h('summary', null, '자세히'),
+      h('summary', null, '더 자세히'),
       field('검색 의도', searchIntent),
       field('독자가 얻으려는 것', jtbd),
       field('글쓴이 소개', authorIdentity),
       field('소속', consultancy),
     ),
     h('label', { class: 'labeled' }, h('span', { class: 'label' }, '글을 만들 AI'), picker.element),
+    h('div', { class: 'buttons' }, promptButton),
+  );
+  try {
+    advanced.open = localStorage.getItem(ADVANCED_MEMORY) === '1';
+  } catch {
+    // 기억하지 못해도 쓰는 데는 문제없다
+  }
+  advanced.addEventListener('toggle', () => {
+    try {
+      localStorage.setItem(ADVANCED_MEMORY, advanced.open ? '1' : '');
+    } catch {
+      // 위와 같다
+    }
+  });
+
+  const form = h('section', { class: 'card' },
+    h('h2', null, '무엇에 대해 쓸까요?'),
+    h('p', { class: 'hint' }, '주제만 적으면 돼요. 나머지는 알아서 정하고, 바꾸고 싶으면 아래 [자세히 정하기]를 열어요.'),
+    topic,
+    summaryBox,
+    basketBox,
     oldPackNote,
-    h('div', { class: 'buttons' }, makeButton, stopButton, promptButton),
+    h('div', { class: 'buttons' }, makeButton, stopButton),
     status,
+    advanced,
   );
 
-  const root = h('div', { class: 'stack' }, needPack, form, resultBox, historyBox);
+  const postView = h('div', { class: 'stack' }, emptyPost, resultBox, historyBox);
+  const root = h('div', { class: 'stack' }, setupCard, form, postView);
+
+  /** 무엇을 보여 줄지: 준비가 덜 됐으면 준비 화면만, 다 됐으면 지금 단계의 화면 */
+  function layout(): void {
+    const ready = !!pack && (!!setup?.hasAi || skipSetup);
+    setupCard.hidden = !setup || setupDone(setup) || (skipSetup && !!pack);
+    form.hidden = !ready || view !== 'topic';
+    postView.hidden = !ready || view !== 'post';
+  }
 
   async function reload(): Promise<void> {
     pack = await loadPack();
-    needPack.hidden = !!pack;
-    form.hidden = !pack;
     oldPackNote.hidden = !pack || hasBodyFormat(pack);
     if (pack) drawMethods();
+    layout();
+    drawSummary();
   }
 
   void (async () => {
@@ -553,12 +776,35 @@ export function createWriteSection(deps: WriteDeps): HTMLElement {
       const value = savedForm[key];
       if (typeof value === 'string' && value) el.value = value;
     }
+    if (savedForm.autoTopic && savedForm.autoMain) {
+      auto = {
+        topic: savedForm.autoTopic,
+        main: savedForm.autoMain,
+        subs: savedForm.autoSubs ?? '',
+        volume: savedForm.autoVolume ? Number(savedForm.autoVolume) : null,
+        how: savedForm.autoHow === 'naver' ? 'naver' : 'words',
+      };
+    }
     if (pack) drawFactsHint();
+    drawSummary();
     await refreshBasket(true);
     await drawHistory();
   })();
   onStoreChange(['pack'], () => void reload().then(drawBasket));
   onStoreChange(['research'], () => void refreshBasket());
+  // 설정에서 쓸 AI를 바꾸면 요약 줄의 AI 이름도 따라 바꾼다. (고르는 칸이 먼저 새로 읽는다)
+  onStoreChange(['aiKeys', 'lastProvider'], () => void picker.refresh().then(drawSummary));
+  methodSelect.addEventListener('change', drawSummary);
+  picker.element.addEventListener('change', drawSummary);
 
-  return root;
+  layout();
+  drawEmpty();
+  return {
+    element: root,
+    setView(next) {
+      view = next;
+      layout();
+      drawEmpty();
+    },
+  };
 }

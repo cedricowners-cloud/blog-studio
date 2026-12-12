@@ -21,7 +21,7 @@ import { errorText, field, h, num, option, seconds, setMessage, type Tone } from
 //   1. 사진을 고른다 (고른 순서가 사진 번호다).
 //   2. 제품 이름과 메모(가격, 좋았던 점, 아쉬운 점)를 적는다.
 //   3. AI가 사진을 보고 글을 쓰고, 사진을 넣을 자리를 글 속에 정한다.
-//   4. [채우기로 보내기]를 누르면 글과 사진이 함께 채우기 화면으로 간다.
+//   4. [넣기로 보내기]를 누르면 글과 사진이 함께 넣기 화면으로 간다.
 // 지키는 것:
 //   - 사진과 메모는 사용자가 고른 AI 회사로만 보낸다. 작게 줄인 사본을 보낸다.
 //   - AI는 사진에 보이는 것과 메모에 적힌 것만 사실로 쓴다. 모르는 것은 "확인 필요"로 남긴다.
@@ -154,7 +154,7 @@ export function createReviewSection(deps: ReviewDeps): HTMLElement {
     makeButton.disabled = !ready || stopper !== null;
   }
 
-  /** 만든 글을 보여 주고, 고쳐서 채우기로 보낼 수 있게 한다 */
+  /** 만든 글을 보여 주고, 고쳐서 넣기 화면으로 보낼 수 있게 한다 */
   function showResult(titles: string[], body: string, used: PreparedImage[], notes: string[], summary: string): void {
     const titleInput = h('input', { type: 'text', class: 'field' });
     titleInput.value = titles[0] ?? productInput.value.trim();
@@ -163,7 +163,7 @@ export function createReviewSection(deps: ReviewDeps): HTMLElement {
     const unsure = h('p', { class: 'message' });
     const drawUnsure = () => {
       const count = countUnsure(bodyArea.value);
-      setMessage(unsure, count > 0 ? `"확인 필요"가 ${count}곳 있어요. AI가 알 수 없었던 내용이에요. 채우기 전에 직접 고쳐 주세요.` : '', count > 0 ? 'warn' : '');
+      setMessage(unsure, count > 0 ? `"확인 필요"가 ${count}곳 있어요. AI가 알 수 없었던 내용이에요. 네이버에 넣기 전에 직접 고쳐 주세요.` : '', count > 0 ? 'warn' : '');
     };
     bodyArea.addEventListener('input', drawUnsure);
     drawUnsure();
@@ -176,7 +176,7 @@ export function createReviewSection(deps: ReviewDeps): HTMLElement {
       return h('li', null, button);
     });
 
-    const fillButton = h('button', { type: 'button', class: 'primary' }, '채우기로 보내기');
+    const fillButton = h('button', { type: 'button', class: 'primary' }, '넣기로 보내기');
     fillButton.addEventListener('click', () => {
       const images = new Map<string, PreparedImage>();
       used.forEach((photo, index) => images.set(photoSlotName(index + 1), photo));
@@ -271,7 +271,7 @@ export function createReviewSection(deps: ReviewDeps): HTMLElement {
         notes,
         `사진 ${used.length}장 · ${seconds(Date.now() - startedAt)} · 모델 ${ai.model} · 보낸 양 ${num(result.usage.input_tokens)}토큰 · 받은 글 ${num(result.usage.output_tokens)}토큰`,
       );
-      say('다 만들었어요. 아래에서 읽어 보고 고친 뒤 [채우기로 보내기]를 눌러 주세요.', 'ok');
+      say('다 만들었어요. 아래에서 읽어 보고 고친 뒤 [넣기로 보내기]를 눌러 주세요.', 'ok');
     } catch (err) {
       const hint = err instanceof LLMError && err.kind === 'bad-request' ? ' 이 모델이 사진을 읽지 못할 수도 있어요. 설정에서 다른 모델을 골라 보세요.' : '';
       say(errorText(err) + hint, 'bad');

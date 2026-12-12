@@ -4,6 +4,7 @@ import { removeImageSlots, shiftAfterRemoval } from '../../lib/blocks/image-slot
 import { isLineBreakMode, layoutBlocks, type LineBreakMode } from '../../lib/blocks/layout';
 import { parseMarkup } from '../../lib/blocks/parse-markup';
 import type { Block, Palette } from '../../lib/blocks/types';
+import { isCardSlotName } from '../../lib/cards/slots';
 import { copyBlocks } from '../../lib/clipboard';
 import { DEFAULT_PALETTE, normalizeHex, readableOnWhite, resolvePalette } from '../../lib/color';
 import { buildComponents, imagePlaceholderText } from '../../lib/editor/build';
@@ -13,11 +14,17 @@ import type { FillResult, ImagesFinishResult } from '../../lib/editor/types';
 import { createCardMaker } from './cards-section';
 import { errorText, field, guarded, h, num, option, type Tone } from './dom';
 
-// 2·3단계(E2, E3) 화면: 본문을 네이버 글쓰기 화면에 채운다.
-// 본문은 직접 붙여넣거나, 글쓰기·SEO 화면에서 [채우기로 보내기]로 넘겨받는다.
+// 넣기 화면 (단계 띠의 3 넣기): 본문을 네이버 글쓰기 화면에 채운다.
+// 본문은 직접 붙여넣거나, 글 화면·사진 리뷰·SEO 화면에서 넘겨받는다.
+// 큰 버튼 하나([네이버 글쓰기에 넣기])로 끝나게 하고, 카드 모양·줄 나누기·색 같은 것은 [자세히 정하기] 안에 둔다.
 // 웹과 연결하는 E4 단계에서 "발행 대기 글 목록"이 더해진다.
 // 본문의 이미지 자리([IMG: 설명])마다 내 컴퓨터의 사진을 골라 두면, 글을 채운 뒤 그 자리에 넣는다.
 // 저장이나 발행은 하지 않는다.
+
+/** "소제목마다 요약 카드도 넣기"를 켰는지 기억하는 자리 (확장 저장소) */
+const QUICK_CARDS_KEY = 'fillQuickCards';
+/** [자세히 정하기]를 펴 두었는지 기억하는 자리 */
+const ADVANCED_MEMORY = 'blogStudioFillMore';
 
 const SAMPLE_TITLE = '채우기 시험 글';
 
@@ -74,7 +81,7 @@ const REASONS: Record<string, string> = {
   'no-setDocumentData': '에디터에 문서를 넣는 기능이 없어요. [복사하기]를 써 주세요.',
   'draft-prompt': '"작성 중인 글" 안내가 떠 있어요. 글쓰기 화면에서 먼저 선택해 주세요.',
   'unexpected-document': '에디터의 문서 모양이 예상과 달라요. [복사하기]를 써 주세요.',
-  'no-backup': '되돌릴 사본이 없어요. 이 탭에서 채우기를 한 적이 없거나, 탭을 새로 고쳤어요.',
+  'no-backup': '되돌릴 사본이 없어요. 이 탭에 글을 넣은 적이 없거나, 탭을 새로 고쳤어요.',
   hidden: '글쓰기 탭이 화면에 보이지 않아요. 그 탭을 보고 있는 상태에서 다시 눌러 주세요. 사진은 보이는 탭에만 붙여넣을 수 있어요.',
   'no-paste-target': '에디터에서 사진을 받는 곳을 찾지 못했어요. 네이버가 에디터를 바꿨을 수 있어요. 사진은 네이버 화면에서 직접 넣어 주세요.',
   'no-upload': '사진이 네이버에 올라가지 않았어요. 글은 사진을 넣기 전의 모습으로 돌려놓았어요. 잠시 뒤에 [사진만 넣기]로 다시 해 주세요.',
@@ -152,7 +159,8 @@ export interface FillDeps {
 
 export function createFillSection(deps: FillDeps): FillSection {
   const titleInput = h('input', { type: 'text', placeholder: '제목', class: 'field' });
-  const bodyInput = h('textarea', { rows: '10', placeholder: '본문 (blog_studio 마크업)', class: 'field' });
+  // 본문은 글 화면에서 이미 읽고 고쳤다. 여기서는 낮게 두어 [네이버 글쓰기에 넣기]가 한 화면에 들어오게 한다 (끌어서 키울 수 있다).
+  const bodyInput = h('textarea', { rows: '5', placeholder: '본문 (blog_studio 마크업)', class: 'field' });
   const status = h('p', { class: 'message' });
   const report = h('div', null);
 
@@ -536,9 +544,31 @@ export function createFillSection(deps: FillDeps): FillSection {
 
   const sampleButton = h('button', { type: 'button' }, '시험 글 불러오기');
   const imagesButton = h('button', { type: 'button' }, '사진만 넣기');
-  const fillButton = h('button', { type: 'button', class: 'primary' }, '채우기');
+  const fillButton = h('button', { type: 'button', class: 'primary' }, '네이버 글쓰기에 넣기');
   const copyButton = h('button', { type: 'button' }, '복사하기');
-  const restoreButton = h('button', { type: 'button' }, '채우기 전으로 되돌리기');
+  const restoreButton = h('button', { type: 'button' }, '넣기 전으로 되돌리기');
+  // 글을 한 번 넣은 뒤에 보여 준다. 그 전에는 되돌릴 것이 없다.
+  restoreButton.hidden = true;
+
+  // 쉬운 길: 넣을 때 소제목마다 요약 카드를 만들어 같이 넣는다. 처음에는 꺼져 있고, 켠 것은 기억한다.
+  const quickCheck = h('input', { type: 'checkbox' });
+  void browser.storage.local.get(QUICK_CARDS_KEY).then((saved) => {
+    quickCheck.checked = saved[QUICK_CARDS_KEY] === true;
+  });
+  quickCheck.addEventListener('change', () => void browser.storage.local.set({ [QUICK_CARDS_KEY]: quickCheck.checked }));
+
+  /**
+   * 카드 체크가 켜져 있으면 카드를 만들어 글의 사진 자리에 넣는다. 돌려주는 값: 넣지 못한 까닭 (없으면 빈 글자).
+   * 카드가 이미 들어 있으면 다시 만들지 않는다. [블로그용 카드 만들기]에서 고쳐 둔 카드를 덮어쓰지 않으려는 것이다.
+   */
+  async function addQuickCards(): Promise<string> {
+    if (!quickCheck.checked) return '';
+    if (imageSlots().some((slot, index) => isCardSlotName(slot.slot) && chosen.has(index))) return '';
+    setStatus('소제목마다 요약 카드를 만드는 중이에요…');
+    const made = await cardMaker.quick();
+    if (made.problem) return `요약 카드는 넣지 못했어요. ${made.problem}`;
+    return made.lost > 0 ? `요약 카드 ${made.lost}장은 본문에서 소제목을 찾지 못해 넣지 못했어요.` : '';
+  }
 
   /**
    * 본문을 읽어 넣을 블록 목록을 만든다.
@@ -622,7 +652,7 @@ export function createFillSection(deps: FillDeps): FillSection {
       setStatus('지금 보고 있는 탭이 네이버 블로그가 아니에요. 글쓰기 화면을 연 탭에서 눌러 주세요.', 'warn');
       return;
     }
-    setStatus('채우는 중이에요…');
+    setStatus('네이버 글쓰기 화면에 넣는 중이에요…');
     const title = titleInput.value.trim();
     const result = await fillEditor(tab.id, {
       title: title || null,
@@ -650,7 +680,7 @@ export function createFillSection(deps: FillDeps): FillSection {
         h('p', { class: 'message warn' },
           `글쓰기 화면에 이미 글이 있어요 (부품 ${result.existingCount}개, 글자 ${result.existingChars}자). 덮어쓰면 지금 있는 글은 사라져요.`,
         ),
-        h('p', { class: 'hint' }, '덮어쓴 뒤에도 [채우기 전으로 되돌리기]로 돌아올 수 있어요. 단, 탭을 새로 고치면 되돌릴 수 없어요.'),
+        h('p', { class: 'hint' }, '덮어쓴 뒤에도 [넣기 전으로 되돌리기]로 돌아올 수 있어요. 단, 탭을 새로 고치면 되돌릴 수 없어요.'),
         h('div', { class: 'buttons' }, overwrite, cancel),
       );
       setStatus('덮어쓸지 정해 주세요.', 'warn');
@@ -664,11 +694,12 @@ export function createFillSection(deps: FillDeps): FillSection {
     }
 
     showReport(result, parsed.written, parsed.warnings);
+    restoreButton.hidden = false;
     if (!result.ok) {
-      setStatus('채웠지만 다른 곳이 있어요. 아래를 확인해 주세요. 사진은 넣지 않았어요.', 'warn');
+      setStatus('넣었지만 다른 곳이 있어요. 아래를 확인해 주세요. 사진은 넣지 않았어요.', 'warn');
       return;
     }
-    const filled = `글을 채웠어요 (부품 ${result.sentCount}개).`;
+    const filled = `글을 넣었어요 (부품 ${result.sentCount}개). 읽어 보고, 발행은 네이버에서 직접 눌러 주세요.`;
     const images = await runImages(tab.id);
     if (!images) setStatus(filled + ' 넣은 것과 다시 읽은 것이 같아요.', 'ok');
     else setStatus(`${filled} ${images.text}`, images.tone);
@@ -698,11 +729,16 @@ export function createFillSection(deps: FillDeps): FillSection {
     chosen.clear();
     drawImages();
     report.replaceChildren();
-    setStatus('시험 글을 불러왔어요. 글쓰기 화면을 연 탭에서 [채우기]를 눌러 주세요.');
+    setStatus('시험 글을 불러왔어요. 글쓰기 화면을 연 탭에서 [네이버 글쓰기에 넣기]를 눌러 주세요.');
   });
 
   fillButton.addEventListener('click', () =>
-    guarded(fillButton, (m) => setStatus(m, 'bad'), () => runFill(false)),
+    guarded(fillButton, (m) => setStatus(m, 'bad'), async () => {
+      const cardTrouble = await addQuickCards();
+      await runFill(false);
+      // 카드를 넣지 못했어도 글은 넣는다. 넣지 못한 까닭은 끝에 덧붙여 알려 준다.
+      if (cardTrouble) status.textContent = `${status.textContent ?? ''} ${cardTrouble}`;
+    }),
   );
 
   copyButton.addEventListener('click', () =>
@@ -723,7 +759,7 @@ export function createFillSection(deps: FillDeps): FillSection {
       }
       const result = await restoreEditor(tab.id);
       report.replaceChildren();
-      if (result && result.ok) setStatus('채우기 전의 글로 되돌렸어요.', 'ok');
+      if (result && result.ok) setStatus('넣기 전의 글로 되돌렸어요.', 'ok');
       else setStatus(explain(result ? result.reason : 'no-editor'), 'bad');
     }),
   );
@@ -731,19 +767,39 @@ export function createFillSection(deps: FillDeps): FillSection {
   setStatus('본문을 붙여넣거나 [시험 글 불러오기]를 눌러 주세요.');
   drawImages();
 
-  const element = h('section', { class: 'card' },
-    h('h2', null, '글 채우기'),
-    h('p', { class: 'hint' }, '네이버 글쓰기 화면에 글을 채워요. 저장이나 발행은 하지 않아요. 발행은 직접 눌러 주세요.'),
-    titleInput,
-    bodyInput,
-    imageBox,
-    cardMaker,
+  // 자주 바꾸지 않는 것은 접어 둔다. 펴 두었으면 다음에도 펴져 있다.
+  const advanced = h('details', { class: 'more' },
+    h('summary', null, '자세히 정하기 (카드 모양, 줄 나누기, 색)'),
+    cardMaker.element,
     lineBreakField,
     decorSettings,
     colorSettings,
-    h('div', { class: 'buttons' }, sampleButton, fillButton, imagesButton, copyButton, restoreButton),
+    h('div', { class: 'buttons' }, sampleButton, imagesButton, copyButton),
+  );
+  try {
+    advanced.open = localStorage.getItem(ADVANCED_MEMORY) === '1';
+  } catch {
+    // 기억하지 못해도 쓰는 데는 문제없다
+  }
+  advanced.addEventListener('toggle', () => {
+    try {
+      localStorage.setItem(ADVANCED_MEMORY, advanced.open ? '1' : '');
+    } catch {
+      // 위와 같다
+    }
+  });
+
+  const element = h('section', { class: 'card' },
+    h('h2', null, '네이버에 넣기'),
+    h('p', { class: 'hint' }, '네이버 블로그 글쓰기 화면을 연 탭에서 눌러요. 글을 넣기만 하고, 저장이나 발행은 하지 않아요. 발행은 네이버에서 직접 눌러요.'),
+    titleInput,
+    bodyInput,
+    imageBox,
+    h('label', { class: 'check' }, quickCheck, h('span', null, '소제목마다 요약 카드도 넣기 (글 맨 위에 표지 카드, 소제목 아래에 요약 카드를 그려서 같이 넣어요)')),
+    h('div', { class: 'buttons' }, fillButton, restoreButton),
     status,
     report,
+    advanced,
   );
 
   return {
@@ -766,8 +822,8 @@ export function createFillSection(deps: FillDeps): FillSection {
       report.replaceChildren();
       setStatus(
         placed > 0
-          ? `글과 사진 ${placed}장을 가져왔어요. 네이버 글쓰기 화면을 연 탭에서 [채우기]를 누르면 글을 채우고 사진을 자리에 넣어요.`
-          : '글을 가져왔어요. 네이버 글쓰기 화면을 연 탭에서 [채우기]를 눌러 주세요.',
+          ? `글과 사진 ${placed}장을 가져왔어요. 네이버 글쓰기 화면을 연 탭에서 [네이버 글쓰기에 넣기]를 누르면 글을 넣고 사진을 자리에 넣어요.`
+          : '글을 가져왔어요. 네이버 글쓰기 화면을 연 탭에서 [네이버 글쓰기에 넣기]를 눌러 주세요.',
         'ok',
       );
     },
