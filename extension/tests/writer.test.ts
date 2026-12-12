@@ -226,6 +226,27 @@ test('글 만들기: 틀이 조금 어긋난 답은 고쳐 읽고, 다시 만들
   assert.equal(result.final.raw, raw);
 });
 
+test('글 만들기: 닫는 괄호가 하나 더 있는 답도 한 번에 읽는다 (Claude 의 진짜 답에서 본 모양)', async () => {
+  const whole = JSON.stringify(JSON.parse(answer(1600)));
+  // 제목 묶음 뒤에서 답이 닫히고, 본문부터는 밖에 놓인다.
+  const raw = whole.replace(/\],"body":/, ']},"body":');
+  assert.notEqual(raw, whole);
+  assert.throws(() => JSON.parse(raw));
+  let calls = 0;
+  const result = await run(pack, input, {
+    generate: async () => {
+      calls += 1;
+      return reply(raw);
+    },
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.final.body.length, 1600);
+  assert.equal(result.needs_human_review, false);
+  assert.deepEqual(result.attempts[0]?.fixes, ['brace']);
+  assert.equal(result.attempts[0]?.failure, null);
+  assert.equal(result.final_axiom.passed, result.final_axiom.total);
+});
+
 test('글 만들기: 답을 읽지 못하면 처음 프롬프트로 한 번만 다시 만든다', async () => {
   const prompts: string[] = [];
   const seen: [number, boolean][] = [];

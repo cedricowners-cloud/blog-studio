@@ -8,13 +8,15 @@
 //   - 없는 이스케이프 (\[ 같은 것)
 //   - 답의 앞뒤에 중괄호가 든 다른 글이 붙음
 //   - 답 전체를 이름 하나로 한 번 더 감쌈
+//   - 닫는 중괄호를 하나 더 써서, 답이 중간에서 닫히고 남은 칸이 밖에 놓임
+//     (2026-12 에 Claude Opus 5.5 의 진짜 답에서 본 모양이다: "titles":[...]} 뒤에 ,"body":... 가 이어졌다)
 // 글자는 바꾸지 않는다. 틀만 고쳐 읽는다. 잘린 답은 살리지 않는다 (본문이 끝까지 왔는지 알 수 없다).
 // 고쳐 읽은 뒤의 칸 검사(빠진 칸, 틀린 종류)는 다시 parse 에 맡긴다. 그 규칙이 한 곳에만 있게 하려는 것이다.
 import type { StopReason } from '../llm/client.ts';
 import { parse, type ParsedResponse } from './response-parser.ts';
 
 /** 고쳐 읽은 곳의 종류 */
-export type AnswerFix = 'newline' | 'quote' | 'comma' | 'escape' | 'outside' | 'wrapper' | 'other';
+export type AnswerFix = 'newline' | 'quote' | 'comma' | 'escape' | 'brace' | 'outside' | 'wrapper' | 'other';
 
 /** 끝내 읽지 못했을 때, 어디가 어긋났는지 */
 export interface AnswerProblem {
@@ -53,6 +55,10 @@ const VALUE_START = /["{[\-\dtfn]/;
 const KEY_AHEAD = /\s*"(?:[^"\\\n]|\\.){0,80}"\s*:/y;
 /** 덩어리가 끝난 뒤에 남은 글에 "이름": 이 또 있는지 (답의 칸 이름은 모두 영어다) */
 const LEFTOVER_KEY = /"[A-Za-z_][A-Za-z0-9_]{1,40}"\s*:/;
+/** 답의 맨 바깥 칸 이름. 닫는 괄호가 하나 더 있을 때, 그 뒤에 이 이름들이 이어져야만 이어서 읽는다 */
+const ANSWER_KEYS = ['mapping', 'titles', 'body', 'axiom_check', 'suggestions', 'meta'] as const;
+/** 쉼표 뒤의 "이름": 에서 이름만 꺼낸다 */
+const NEXT_KEY = /\s*"([A-Za-z_][A-Za-z0-9_]{0,40})"\s*:/y;
 const ESCAPES: Record<string, string | undefined> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
 const LITERALS: [string, unknown][] = [['true', true], ['false', false], ['null', null]];
 const isSpace = (ch: string | undefined): boolean => ch !== undefined && /\s/.test(ch);
@@ -60,8 +66,16 @@ const isSpace = (ch: string | undefined): boolean => ch !== undefined && /\s/.te
 /**
  * start 자리의 { 부터 덩어리 하나를 느슨하게 읽는다. 읽지 못하면 LooseError 를 던진다.
  * 틀에 맞는 글은 JSON.parse 와 같은 값을 돌려준다.
+ *
+ * resumeKeys 를 주면, 덩어리가 닫힌 바로 뒤에 , "이름": 이 이어지고 그 이름이 resumeKeys 에 있을 때
+ * 닫는 괄호를 하나 더 쓴 것으로 보고 이어지는 칸을 같은 덩어리에 읽어 넣는다 (fixes 에 brace 가 들어간다).
+ * 틀에 맞는 글에는 덩어리가 닫힌 뒤에 쉼표와 이름이 올 수 없으니, 틀에 맞는 글을 읽는 결과는 바뀌지 않는다.
  */
-export function readLoose(text: string, start = 0): { value: unknown; end: number; fixes: Set<AnswerFix> } {
+export function readLoose(
+  text: string,
+  start = 0,
+  resumeKeys: readonly string[] = [],
+): { value: unknown; end: number; fixes: Set<AnswerFix> } {
   let i = start;
   let depth = 0;
   const fixes = new Set<AnswerFix>();
@@ -162,21 +176,18 @@ export function readLoose(text: string, start = 0): { value: unknown; end: numbe
     return fail('값이 와야 할 자리에 다른 글자가 있어요');
   };
 
-  const readObject = (): Record<string, unknown> => {
-    depth += 1;
-    if (depth > MAX_DEPTH) fail('괄호가 너무 깊어요');
-    const out: Record<string, unknown> = {};
-    i += 1;
-    skip();
-    if (text[i] === '}') {
-      i += 1;
-      depth -= 1;
-      return out;
-    }
+  /**
+   * 첫 이름부터 닫는 중괄호까지 읽어 out 에 넣는다. 끝나면 i 는 닫는 중괄호 바로 뒤다.
+   * noRepeat 이면 같은 이름이 두 번 나올 때 멈춘다 (남는 괄호 뒤를 이어 읽을 때 쓴다).
+   */
+  const readMembers = (out: Record<string, unknown>, noRepeat = false): void => {
     for (;;) {
       skip();
       if (text[i] !== '"') fail('이름이 와야 할 자리에 다른 글자가 있어요');
+      const keyAt = i;
       const key = readString('key');
+      // 글 안에 그냥 쓴 따옴표를 닫는 따옴표로 잘못 보면, 글 속의 말이 칸 이름처럼 읽혀서 진짜 칸과 이름이 겹친다.
+      if (noRepeat && Object.hasOwn(out, key)) fail('글 안의 큰따옴표가 뒤섞여 있어서 어디까지가 본문인지 가리지 못했어요', keyAt);
       skip();
       if (text[i] !== ':') fail('이름 뒤에 쌍점(:)이 없어요');
       i += 1;
@@ -194,8 +205,28 @@ export function readLoose(text: string, start = 0): { value: unknown; end: numbe
       fail('쉼표나 닫는 괄호가 와야 할 자리에 다른 글자가 있어요');
     }
     i += 1;
+  };
+
+  const readObject = (): Record<string, unknown> => {
+    depth += 1;
+    if (depth > MAX_DEPTH) fail('괄호가 너무 깊어요');
+    const out: Record<string, unknown> = {};
+    i += 1;
+    skip();
+    if (text[i] === '}') i += 1;
+    else readMembers(out);
     depth -= 1;
     return out;
+  };
+
+  /** 닫힌 덩어리 뒤에 , "이름": 이 이어지고, 그 이름이 아직 없는 맨 바깥 칸 이름이면 그 이름 앞자리를 돌려준다 */
+  const strayBraceAt = (root: Record<string, unknown>): number | null => {
+    const comma = after(i);
+    if (text[comma] !== ',') return null;
+    NEXT_KEY.lastIndex = comma + 1;
+    const key = NEXT_KEY.exec(text)?.[1];
+    if (key === undefined || !resumeKeys.includes(key) || Object.hasOwn(root, key)) return null;
+    return comma + 1;
   };
 
   const readArray = (): unknown[] => {
@@ -228,6 +259,14 @@ export function readLoose(text: string, start = 0): { value: unknown; end: numbe
 
   if (text[i] !== '{') fail('중괄호({)로 시작하지 않아요');
   const value = readObject();
+  // 닫는 괄호를 하나 더 써서 덩어리가 일찍 닫혔으면, 남는 괄호는 없던 것으로 치고 이어서 읽는다.
+  for (let next = strayBraceAt(value); next !== null; next = strayBraceAt(value)) {
+    fixes.add('brace');
+    i = next;
+    depth += 1;
+    readMembers(value, true);
+    depth -= 1;
+  }
   return { value, end: i, fixes };
 }
 
@@ -256,7 +295,7 @@ function findAnswer(raw: string): Found {
     const start = raw.indexOf('{', from);
     if (start < 0) break;
     try {
-      const got = readLoose(raw, start);
+      const got = readLoose(raw, start, ANSWER_KEYS);
       sawObject = true;
       const direct = hasBody(got.value);
       const target = direct ? got.value : isRecord(got.value) ? Object.values(got.value).find(hasBody) : undefined;
@@ -313,6 +352,7 @@ const FIX_LABELS: Record<AnswerFix, string> = {
   quote: '글 안의 큰따옴표',
   comma: '남는 쉼표',
   escape: '잘못 쓴 역슬래시',
+  brace: '하나 더 닫힌 괄호',
   outside: '답 앞뒤에 붙은 다른 글',
   wrapper: '한 겹 더 싸인 답',
   other: '그 밖의 틀',

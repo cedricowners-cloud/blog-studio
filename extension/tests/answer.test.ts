@@ -101,6 +101,62 @@ test('답 읽기: 남는 쉼표, 없는 이스케이프, 한 겹 더 싸인 답�
   assert.deepEqual(readAnswer(wrapped).fixes, ['wrapper']);
 });
 
+test('답 읽기: 닫는 괄호를 하나 더 써서 답이 일찍 닫혀도 읽는다', () => {
+  // 2026-12 에 Claude Opus 5.5 의 진짜 답에서 본 모양: "titles":[...]} 뒤에 ,"body":... 가 이어진다. 끝의 } 는 그대로 있다.
+  const mini = JSON.stringify(good);
+  const afterTitles = mini.replace('],"body":', ']},"body":');
+  assert.notEqual(afterTitles, mini);
+  assert.match(parse(afterTitles).parse_errors[0] ?? '', /JSON 파싱 실패/);
+  assert.deepEqual(fields(afterTitles), expected);
+  assert.deepEqual(readAnswer(afterTitles).fixes, ['brace']);
+  assert.equal(readAnswer(afterTitles).parsed.raw, afterTitles);
+
+  // 줄을 나눠 쓴 답, 코드 표시로 감싼 답, 본문 뒤에서 닫힌 답도 같다.
+  const pretty = json.replace(/\n {2}\],\n {2}"body":/, '\n  ]\n},\n  "body":');
+  assert.notEqual(pretty, json);
+  assert.deepEqual(fields(pretty), expected);
+  assert.deepEqual(fields('```json\n' + pretty + '\n```'), expected);
+  const afterBody = mini.replace(',"axiom_check":', '},"axiom_check":');
+  assert.deepEqual(fields(afterBody), expected);
+  assert.deepEqual(readAnswer(afterBody).fixes, ['brace']);
+
+  // 두 번 닫혀도 읽는다.
+  const twice = afterTitles.replace(',"suggestions":', '},"suggestions":');
+  assert.deepEqual(fields(twice), expected);
+
+  // 안쪽 칸이 일찍 닫혀도 본문과 조건 점검은 그대로 읽는다 (mapping 의 뒤쪽 칸은 바깥으로 밀려난다).
+  const deep = JSON.stringify({ ...good, mapping: { a: { x: 1 }, b: 2 } }).replace('{"x":1},"b":2}', '{"x":1}},"b":2}');
+  const deepRead = readAnswer(deep);
+  assert.equal(deepRead.parsed.body, good.body);
+  assert.deepEqual(deepRead.parsed.axiom_check, good.axiom_check);
+  assert.deepEqual(deepRead.parsed.mapping, { a: { x: 1 } });
+  assert.ok(deepRead.fixes.includes('brace'));
+});
+
+test('답 읽기: 남는 괄호 뒤가 답의 칸이 아니면 이어서 읽지 않는다', () => {
+  // 본문 안에 "} 와 , "이름": 이 든 글. 남는 괄호로 보고 이어 읽으면 본문이 "앞 글" 에서 끊긴다.
+  // 마지막 것은 뒤에 진짜 meta 칸이 또 나와서 이름이 겹친다.
+  for (const body of ['앞 글"}, "k": "뒤 글', '앞 글"}, "note": "뒤 글', '앞 글"}, "body": "뒤 글', '앞 글"}, "meta": "뒤 글']) {
+    const raw = JSON.stringify({ ...good, body }).replace(JSON.stringify(body), `"${body}"`);
+    const read = readAnswer(raw);
+    assert.equal(read.parsed.body, '', `${body} 는 끊긴 본문을 내주지 않는다`);
+    assert.ok(read.problem);
+  }
+  // 남는 괄호 뒤의 칸들이 끝까지 닫히지 않으면 (잘린 답) 살리지 않는다.
+  const cut = JSON.stringify(good).replace('],"body":', ']},"body":').slice(0, -1);
+  assert.equal(readAnswer(cut).parsed.body, '');
+  assert.match(readAnswer(cut).problem?.reason ?? '', /닫히지 않은 채 끝났어요/);
+  // 이름을 주지 않으면 예전처럼 닫힌 곳에서 멈춘다.
+  const loose = readLoose('{"a":1},"body":"글"}');
+  assert.deepEqual(loose.value, { a: 1 });
+  assert.equal(loose.end, 7);
+  assert.equal(loose.fixes.size, 0);
+  const resumed = readLoose('{"a":1},"body":"글"}', 0, ['body']);
+  assert.deepEqual(resumed.value, { a: 1, body: '글' });
+  assert.equal(resumed.end, 19);
+  assert.deepEqual([...resumed.fixes], ['brace']);
+});
+
 test('답 읽기: 여러 군데가 한꺼번에 어긋나도 읽는다', () => {
   const body = '첫 줄입니다.\n그는 "좋아요"라고 했습니다.\n\n[h2]둘째[/h2]';
   const raw =

@@ -5,6 +5,7 @@
 // - ?blog=1 은 네이버 블로그 글쓰기 탭이 열려 있는 것처럼 꾸민다 (가짜 글 목록과 가짜 글을 돌려준다).
 // - ?slow=1 은 AI의 답을 천천히 보낸다 ([멈추기]를 눌러 볼 때 쓴다).
 // - ?answer= 는 글쓰기의 답을 일부러 어긋나게 한다. loose: 틀이 조금 어긋난 답 (확장이 고쳐 읽는다) ·
+//   brace: 닫는 괄호를 하나 더 쓴 답 (Claude 의 진짜 답에서 본 모양. 확장이 고쳐 읽는다) ·
 //   broken: 읽을 수 없는 답 · blocked: AI가 쓰다가 멈춘 답 · cut: 길이 한도에 걸려 잘린 답
 // - 서버(Supabase)로 가는 요청도 가로채서 가짜로 답한다. 진짜 서버에는 아무것도 보내지 않는다.
 //   시험용 계정은 아래 PREVIEW_LOGIN 에 있다. ?server=denied 는 프롬프트를 받을 수 없는 계정인 것처럼 꾸민다.
@@ -225,6 +226,7 @@
       const kind = params.get('answer');
       // 글 안의 줄바꿈과 큰따옴표를 이스케이프 없이 그대로 쓴 답
       if (kind === 'loose') return sseResponse(full.replace('이것은 미리보기용', '이것은 "미리보기"용').replace(/\\n/g, '\n'));
+      if (kind === 'brace') return sseResponse(full.replace('],"body":', ']},"body":'));
       if (kind === 'broken') return sseResponse(full.replace('"body":', '"body" ='));
       if (kind === 'blocked') return sseResponse(full.slice(0, 400), 'SAFETY');
       if (kind === 'cut') return sseResponse(full.slice(0, 900), 'MAX_TOKENS');
