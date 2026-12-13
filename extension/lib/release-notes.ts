@@ -7,6 +7,13 @@ import type { ReleaseNote } from './update.ts';
 
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '0.14.2',
+    lines: [
+      '주제 화면에서 "SEO 8단계로 쓰기"를 고를 수 있어요. 끝나면 [2 글]에 제목과 본문이 나와요.',
+      'SEO 8단계의 글을 넣기로 보내면 소제목과 사진 자리가 알맞은 모양으로 들어가요.',
+    ],
+  },
+  {
     version: '0.14.1',
     lines: ['새 버전이 나오면 패널 맨 위에서 알려 드려요.'],
   },

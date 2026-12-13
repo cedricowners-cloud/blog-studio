@@ -132,11 +132,18 @@ const sendToFill = (title: string, body: string, images?: Map<string, PreparedIm
   show('fill');
 };
 
+const seo = createSeoSection({ sendToFill, openSettings });
+
 const write = createWriteSection({
   sendToFill,
   openSettings,
   openSetup,
   openResearch: () => show('research'),
+  // 주제 화면에서 SEO 8단계로 만들던 글을 SEO 화면에서 연다 (멈춘 곳부터 잇거나, 단계별 결과를 볼 때).
+  openSeo: (runId) => {
+    show('seo');
+    void seo.openRun(runId);
+  },
   // 글을 다 만들면 글 화면으로 넘긴다. 다른 화면을 보고 있으면 끌고 오지 않고, 돌아왔을 때 그 화면이 보이게만 해 둔다.
   showView: (view) => {
     if (current === 'write') show('write', view);
@@ -147,7 +154,7 @@ const write = createWriteSection({
 panels.set('research', createResearchSection({ openSettings, openWrite: () => show('write', 'topic') }));
 panels.set('write', write.element);
 panels.set('review', createReviewSection({ sendToFill, openSettings }));
-panels.set('seo', createSeoSection({ sendToFill, openSettings }));
+panels.set('seo', seo.element);
 panels.set('fill', h('div', { class: 'stack' }, fill.element, createReaderSection()));
 panels.set('voice', createVoiceSection({ openSettings }));
 panels.set('settings', createSettingsSection());

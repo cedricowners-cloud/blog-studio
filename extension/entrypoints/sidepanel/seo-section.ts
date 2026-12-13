@@ -1,4 +1,3 @@
-import { llmChat, resolveMaxTokens, type ChatMessage } from '../../lib/llm/client';
 import type { PackSeoStep, PromptPack, SeoPlatform } from '../../lib/prompts/pack';
 import {
   advance,
@@ -21,8 +20,8 @@ import {
   type SeoMode,
   type SeoRun,
 } from '../../lib/seo/engine';
+import { seoToMarkup } from '../../lib/seo/to-post';
 import {
-  addUsage,
   deleteSeoRun,
   loadPack,
   loadSeoAutoForm,
@@ -32,10 +31,10 @@ import {
   saveSeoAutoForm,
   saveSeoRun,
 } from '../../lib/store';
-import { needsAnalysis, titlesOf } from '../../lib/voice/library';
+import { titlesOf } from '../../lib/voice/library';
 import { createAiPicker } from './ai-picker';
-import { errorText, field, h, num, option, seconds, setMessage, type Tone } from './dom';
-import { analyzeVoice, checkNewPosts } from './voice-actions';
+import { errorText, field, h, num, option, setMessage, type Tone } from './dom';
+import { answerChoiceLists, busySeoRunId, createSeoChat, prepareVoice } from './seo-auto';
 
 // SEO 8단계 글쓰기 화면. 웹의 "SEO 글쓰기"와 같은 프롬프트 8개를 같은 순서로 돌린다.
 // 다른 점: AI를 내 키로 직접 부르고, 진행 상황을 이 컴퓨터에 둔다.
@@ -45,9 +44,11 @@ export interface SeoDeps {
   openSettings: () => void;
 }
 
-/** 웹에서 쓰던 값. 모델의 한도를 모를 때 쓴다 */
-const WEB_MAX_TOKENS = 8192;
-const WANTED_MAX_TOKENS = 16000;
+export interface SeoSection {
+  element: HTMLElement;
+  /** 하던 글을 연다 (주제 화면에서 돌리다가 멈춘 글을 이어 할 때). 없는 글이면 목록을 보여 준다 */
+  openRun(id: string): Promise<void>;
+}
 
 /** 시작 화면에서 고르는 진행 방식. step 과 auto 는 둘 다 내 키로 AI를 부른다 */
 type StartMode = 'step' | 'auto' | 'copy';
@@ -61,7 +62,7 @@ const MODE_LABELS: Record<StartMode, string> = {
 const describeMode = (run: SeoRun): string =>
   run.mode === 'copy' ? '복사해서 직접 진행' : run.auto ? '한 번에 끝까지' : '한 단계씩 진행';
 
-export function createSeoSection(deps: SeoDeps): HTMLElement {
+export function createSeoSection(deps: SeoDeps): SeoSection {
   const root = h('div', { class: 'stack' });
   const picker = createAiPicker(deps.openSettings);
 
@@ -71,8 +72,6 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
   /** 지금 보고 있는 단계 */
   let viewStepId: number | null = null;
   let stopper: AbortController | null = null;
-  /** 직전 답이 길이 한도에 걸려 잘렸는지 */
-  let lastTruncated = false;
   /** 다시 그려도 쓰던 글이 지워지지 않게 둔다 */
   let draft = '';
   /** 한 번에 돌리는 중이면, 지금 무엇을 하는지 (상태 줄 앞에 붙인다) */
@@ -85,6 +84,10 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
   const status = h('p', { class: 'message' });
   const say = (text: string, tone: Tone = '') => setMessage(status, text, tone);
   const now = () => new Date().toISOString();
+  /** AI를 부르는 길. 받는 동안 상태 줄에 진행 상황을 적는다 */
+  const chatter = createSeoChat({ ai: () => picker.current(), signal: () => stopper?.signal, say: (text) => say(text), phase: () => phase });
+  /** 시작 화면의 "하던 글" 목록을 다시 그리는 일. 시작 화면을 보고 있을 때만 있다 */
+  let redrawRuns: (() => void) | null = null;
 
   async function commit(next: SeoRun): Promise<void> {
     current = next;
@@ -97,53 +100,9 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
 
   function toFill(output: string): void {
     if (!current) return;
-    let title = current.selected_title ?? titleCandidates(current)[0] ?? '';
-    let body = output;
-    const firstHeading = /^\s*#\s+(.+)\n/.exec(body);
-    if (firstHeading) {
-      if (!title) title = (firstHeading[1] ?? '').trim();
-      body = body.slice(firstHeading[0].length);
-    }
-    deps.sendToFill(title, body.trim());
-  }
-
-  function chatNow(): ChatFn {
-    return async (messages: ChatMessage[]) => {
-      const ai = picker.current();
-      if (!ai) throw new Error('AI 키가 없어요. 설정에서 키를 넣고 [확인]을 눌러 주세요.');
-      const startedAt = Date.now();
-      let chars = 0;
-      let waiting = '';
-      const draw = () =>
-        say(`${phase ? phase + ' · ' : ''}${waiting || (chars > 0 ? `받은 글 ${num(chars)}자` : 'AI가 생각하는 중')} · ${seconds(Date.now() - startedAt)} · 받는 동안 이 창을 닫지 마세요`);
-      const ticker = setInterval(draw, 1000);
-      draw();
-      try {
-        const result = await llmChat(messages, {
-          provider: ai.provider,
-          model: ai.model,
-          apiKey: ai.key,
-          temperature: 0.7,
-          maxTokens: resolveMaxTokens(WANTED_MAX_TOKENS, WEB_MAX_TOKENS, ai.modelInfo),
-          signal: stopper?.signal,
-          onProgress: (count) => {
-            chars = count;
-            waiting = '';
-          },
-          onRetry: (waitMs, why) => {
-            waiting = `${why} · ${seconds(waitMs)} 뒤에 다시 시도`;
-          },
-        });
-        await addUsage(ai.provider, result.usage);
-        if (!result.text.trim()) {
-          throw new Error(result.stopReason === 'blocked' ? 'AI가 이 요청에 답하지 않았어요.' : 'AI가 빈 답을 보냈어요. 다시 해 주세요.');
-        }
-        lastTruncated = result.stopReason === 'length';
-        return result.text;
-      } finally {
-        clearInterval(ticker);
-      }
-    };
+    // AI의 답은 마크다운 모양이다. 넣기 단계가 아는 표시로 바꿔서 보낸다 (소제목, 사진 자리, 인용).
+    const made = seoToMarkup(output);
+    deps.sendToFill(current.selected_title ?? titleCandidates(current)[0] ?? made.heading ?? '', made.body);
   }
 
   /** AI를 부르는 일을 한다. 하는 동안 버튼을 잠그고, 끝나면 다시 그린다. */
@@ -151,12 +110,12 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
     if (!current || stopper) return;
     const run = current;
     stopper = new AbortController();
-    lastTruncated = false;
+    chatter.reset();
     render();
     try {
-      await commit(await job(run, chatNow()));
+      await commit(await job(run, chatter.chat));
       draft = '';
-      say(lastTruncated ? 'AI의 답이 길이 한도에 걸려 중간에 잘렸어요. "이어서 써 줘"라고 보내 보세요.' : done, lastTruncated ? 'warn' : 'ok');
+      say(chatter.truncated() ? 'AI의 답이 길이 한도에 걸려 중간에 잘렸어요. "이어서 써 줘"라고 보내 보세요.' : done, chatter.truncated() ? 'warn' : 'ok');
     } catch (err) {
       say(errorText(err), 'bad');
     } finally {
@@ -167,51 +126,34 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
 
   /**
    * 남은 단계를 끝까지 돌린다. 멈춘 곳에서 다시 부르면 이어서 한다.
-   * prepareVoice 가 참이면 먼저 내 글을 확인하고 말투를 정리한다 (처음 시작할 때만).
+   * withVoice 가 참이면 먼저 내 글을 확인하고 말투를 정리한다 (처음 시작할 때만).
    */
-  async function runAuto(prepareVoice: boolean): Promise<void> {
+  async function runAuto(withVoice: boolean): Promise<void> {
     if (!current || !pack || stopper) return;
     const activePack = pack;
     const steps = stepsOf(activePack, current);
     const numberOf = (id: number) => steps.findIndex((s) => s.id === id) + 1;
     stopper = new AbortController();
     const signal = stopper.signal;
-    lastTruncated = false;
+    chatter.reset();
     phase = '';
     const notes: string[] = [];
     render();
 
     try {
       let run = current;
-      if (prepareVoice && run.auto) {
-        say('내 글을 확인하는 중이에요…');
-        let voice = await loadVoice();
-        if (voice.auto_check && voice.blog_id) {
-          const checked = await checkNewPosts();
-          if (checked.note) notes.push(checked.note);
-          voice = await loadVoice();
-        }
-        if (needsAnalysis(voice)) {
-          const ai = picker.current();
-          if (!ai) throw new Error('AI 키가 없어요. 설정에서 키를 넣고 [확인]을 눌러 주세요.');
-          const startedAt = Date.now();
-          const ticker = setInterval(() => say(`내 글 ${voice.posts.length}편에서 말투를 정리하는 중 · ${seconds(Date.now() - startedAt)}`), 1000);
-          try {
-            voice = await analyzeVoice(activePack, ai, { signal });
-          } finally {
-            clearInterval(ticker);
-          }
-          notes.push('내 글에서 말투를 새로 정리했어요.');
-        }
-        run = { ...run, auto: { ...run.auto, voice_card: voice.card?.text ?? '', past_titles: titlesOf(voice) } };
+      if (withVoice && run.auto) {
+        const voice = await prepareVoice(activePack, () => picker.current(), signal, (text) => say(text));
+        notes.push(...voice.notes);
+        run = { ...run, auto: { ...run.auto, voice_card: voice.voice_card, past_titles: voice.past_titles } };
         await commit(run);
       }
 
       const outcome = await runAll(activePack, run, {
-        chat: chatNow(),
+        chat: chatter.chat,
         now,
         shouldStop: () => signal.aborted,
-        wasTruncated: () => lastTruncated,
+        wasTruncated: chatter.truncated,
         onChange: async (next, step, doing) => {
           await commit(next);
           const label = `${numberOf(step.id)}/${steps.length}단계 ${step.short_label}`;
@@ -287,10 +229,10 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
     const aiRow = h('label', { class: 'labeled' }, h('span', { class: 'label' }, '쓸 AI'), picker.element);
 
     // 한 번에 돌릴 때: AI가 중간에 묻는 것을 미리 받아 둔다.
-    const suggest = (id: string, items: string[]) => h('datalist', { id }, ...items.map((item) => h('option', { value: item })));
-    const purpose = h('input', { type: 'text', class: 'field', list: 'seo-purposes', placeholder: '예: 상담 문의를 받고 싶어요' });
-    const tone = h('input', { type: 'text', class: 'field', list: 'seo-tones', placeholder: '예: 친절하게 설명하는 말투' });
-    const cta = h('input', { type: 'text', class: 'field', list: 'seo-ctas', placeholder: '예: 상담 신청하기' });
+    const choices = answerChoiceLists('seo');
+    const purpose = h('input', { type: 'text', class: 'field', list: choices.purposes, placeholder: '예: 상담 문의를 받고 싶어요' });
+    const tone = h('input', { type: 'text', class: 'field', list: choices.tones, placeholder: '예: 친절하게 설명하는 말투' });
+    const cta = h('input', { type: 'text', class: 'field', list: choices.ctas, placeholder: '예: 상담 신청하기' });
     purpose.value = autoForm.purpose ?? '';
     tone.value = autoForm.tone ?? '';
     cta.value = autoForm.cta ?? '';
@@ -303,9 +245,7 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
       field('이 글의 목적', purpose),
       field('바라는 말투', tone),
       field('읽은 사람이 했으면 하는 행동', cta),
-      suggest('seo-purposes', ['브랜드를 알리고 싶어요', '상담 문의를 받고 싶어요', '서비스 가입이나 구매로 이어지게 하고 싶어요', '내 다른 글도 읽게 하고 싶어요']),
-      suggest('seo-tones', ['정보를 차분하게 전하는 말투', '친절하게 설명하는 말투', '실무 경험을 담은 말투', '내 말투 그대로']),
-      suggest('seo-ctas', ['상담 신청하기', '서비스 안내 보기', '다른 글 읽기', '자료 받기']),
+      ...choices.elements,
       h('label', { class: 'check' }, useVoice,
         h('span', null, voicePosts > 0 ? `내 말투로 쓰기 (모아 둔 내 글 ${voicePosts}편에서 배워요)` : '내 말투로 쓰기'),
       ),
@@ -393,8 +333,13 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
       ),
     );
 
-    if (runs.length > 0) {
-      root.append(
+    // 하던 글 목록. 주제 화면에서 SEO 글을 만들면 목록이 바뀌는데, 그때는 이 목록만 다시 그린다 (위의 칸에 적던 것은 그대로 둔다).
+    const runsBox = h('div', { class: 'stack' });
+    const drawRuns = () => {
+      runsBox.replaceChildren();
+      runsBox.hidden = runs.length === 0;
+      if (runs.length === 0) return;
+      runsBox.append(
         h('section', { class: 'card' },
           h('h2', null, '하던 글 이어 하기'),
           h('p', { class: 'hint small' }, '진행 상황은 이 컴퓨터에만 저장돼요.'),
@@ -402,23 +347,23 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
             ...runs.map((run) => {
               const steps = stepsOf(activePack, run);
               const doneCount = steps.filter((s) => run.results[s.id]?.completed_at).length;
+              // 주제 화면에서 지금 만들고 있는 글은 열지 않는다. 두 화면이 같은 글을 같이 고치면 안 된다.
+              const making = busySeoRunId() === run.id;
               const open = h('button', { type: 'button', class: 'link' }, run.main_keyword);
-              open.addEventListener('click', () => {
-                current = run;
-                viewStepId = steps[Math.min(run.current_step_index, steps.length - 1)]?.id ?? null;
-                draft = '';
-                picker.select(run.llm_provider);
-                say('');
-                render();
-              });
+              open.disabled = making;
+              open.addEventListener('click', () => showRun(run));
               const remove = h('button', { type: 'button', class: 'link muted' }, '지우기');
+              remove.hidden = making;
               remove.addEventListener('click', () => {
                 void deleteSeoRun(run.id).then(reload);
               });
+              const progress = run.status === 'completed' ? '끝남' : `${doneCount}/${steps.length}단계`;
               return h('li', null,
                 open,
                 h('span', { class: 'hint small' },
-                  ` · ${run.status === 'completed' ? '끝남' : `${doneCount}/${steps.length}단계`} · ${run.updated_at.slice(5, 10)} · ${describeMode(run)} · `,
+                  making
+                    ? ` · ${progress} · 주제 화면에서 만드는 중이에요`
+                    : ` · ${progress} · ${run.updated_at.slice(5, 10)} · ${describeMode(run)} · `,
                 ),
                 remove,
               );
@@ -426,7 +371,22 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
           ),
         ),
       );
-    }
+    };
+    drawRuns();
+    redrawRuns = drawRuns;
+    root.append(runsBox);
+  }
+
+  /** 하던 글을 연다 */
+  function showRun(run: SeoRun): void {
+    if (!pack) return;
+    const steps = stepsOf(pack, run);
+    current = run;
+    viewStepId = steps[Math.min(run.current_step_index, steps.length - 1)]?.id ?? null;
+    draft = '';
+    picker.select(run.llm_provider);
+    say('');
+    render();
   }
 
   // ───────── 진행 화면 ─────────
@@ -707,6 +667,7 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
 
   function render(): void {
     root.replaceChildren();
+    redrawRuns = null;
     if (!pack) {
       const toSettings = h('button', { type: 'button', class: 'primary' }, '설정 열기');
       toSettings.addEventListener('click', deps.openSettings);
@@ -739,7 +700,37 @@ export function createSeoSection(deps: SeoDeps): HTMLElement {
     if (stopper || current) void loadVoice().then((voice) => (voicePosts = voice.posts.length));
     else void reload();
   });
+  // 주제 화면에서 SEO 글을 만들면 하던 글이 늘거나 바뀐다. 목록만 다시 그린다.
+  onStoreChange(['seoRuns'], () => {
+    void loadSeoRuns().then((list) => {
+      runs = list;
+      redrawRuns?.();
+    });
+  });
+  // 주제 화면에서 목적·말투를 고치면 시작 화면의 칸도 따라 바꾼다. 여기서 무언가 적는 중이면 그대로 둔다.
+  onStoreChange(['seoAuto'], () => {
+    void loadSeoAutoForm().then((form) => {
+      autoForm = form;
+      if (!stopper && !current && !root.contains(document.activeElement)) render();
+    });
+  });
   void reload();
 
-  return root;
+  return {
+    element: root,
+    async openRun(id) {
+      // 여기서 AI를 부르는 중이면 보던 것을 그대로 둔다.
+      if (stopper) return;
+      pack = await loadPack();
+      runs = await loadSeoRuns();
+      const run = runs.find((item) => item.id === id);
+      if (!run || busySeoRunId() === id) {
+        current = null;
+        render();
+        return;
+      }
+      showRun(run);
+      if (run.auto && run.status !== 'completed') say('주제 화면에서 만들던 글이에요. [이어서 끝까지 돌리기]를 누르면 멈춘 곳부터 이어서 해요.', 'warn');
+    },
+  };
 }

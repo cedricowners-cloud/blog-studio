@@ -165,6 +165,10 @@ export interface WrittenPost {
   total: number;
   needs_review: boolean;
   model: string;
+  /** SEO 8단계로 만든 글이면 'seo'. 없으면 글쓰기 방식 하나로 만든 글이다 */
+  way?: 'seo';
+  /** SEO 8단계로 만든 글이면 그 진행 기록의 id */
+  seo_run_id?: string;
 }
 
 const HISTORY_LIMIT = 10;

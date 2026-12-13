@@ -896,3 +896,40 @@ button.small.on {
 .update > .buttons {
   margin-bottom: 0;
 }
+
+/* 주제 화면: 어떻게 쓸지 고르기 (빠르게 쓰기 / SEO 8단계로 쓰기) */
+.ways {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.way {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.way:has(input:checked) {
+  border-color: var(--accent);
+}
+
+.way:has(input:disabled) {
+  cursor: default;
+}
+
+.way input {
+  margin-top: 4px;
+}
+
+.way strong {
+  display: block;
+}
+
+.way .hint.small {
+  margin: 2px 0 0;
+}

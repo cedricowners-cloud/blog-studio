@@ -4,6 +4,7 @@
 // - 주소에 ?pack=1 을 붙이면 프롬프트 묶음을 미리 넣어 둔다. ?keys=1 은 가짜 키를 넣어 둔다.
 // - ?blog=1 은 네이버 블로그 글쓰기 탭이 열려 있는 것처럼 꾸민다 (가짜 글 목록과 가짜 글을 돌려준다).
 // - ?slow=1 은 AI의 답을 천천히 보낸다 ([멈추기]를 눌러 볼 때 쓴다).
+// - ?seo=notitle 은 SEO 제목 단계가 제목을 알아볼 수 없게 답한다. ?seo=cut 은 SEO 의 두 번째 답이 길이 한도에 걸려 잘린다.
 // - ?answer= 는 글쓰기의 답을 일부러 어긋나게 한다. loose: 틀이 조금 어긋난 답 (확장이 고쳐 읽는다) ·
 //   brace: 닫는 괄호를 하나 더 쓴 답 (Claude 의 진짜 답에서 본 모양. 확장이 고쳐 읽는다) ·
 //   broken: 읽을 수 없는 답 · blocked: AI가 쓰다가 멈춘 답 · cut: 길이 한도에 걸려 잘린 답
@@ -125,7 +126,45 @@
   });
 
   let methodCalls = 0;
-  const seoAnswer = (n) => `가짜 AI의 ${n}번째 답입니다.\n\n1.\nTitle: 가짜 SEO 제목 하나\nDescription: 설명\n\n2.\nTitle: 가짜 SEO 제목 둘\n\n## 소제목\n본문 한 줄입니다.`;
+  // SEO 8단계의 가짜 답. 진짜 AI처럼 마크다운으로 쓴다 (큰 제목, 소제목, 목록, 표, 사진 제안).
+  // 제목을 묻는 단계는 그 프롬프트가 답의 틀로 적어 둔 영어 낱말(Description:)로 알아본다.
+  const seoBody = (n) => [
+    '[수정된 최종 초안]',
+    '',
+    `# 가짜 큰 제목 (${n}번째 답)`,
+    '',
+    `가짜 AI의 ${n}번째 답입니다. **핵심은 첫 문단에** 먼저 적습니다. 지원 금액은 확인 필요입니다.`,
+    '',
+    '## 가짜 소제목 하나',
+    '',
+    '> 한 줄로 적은 가짜 인용입니다.',
+    '',
+    '* 가짜 항목 하나',
+    '* 가짜 항목 둘',
+    '',
+    '[이미지 제안]',
+    '- 위치: H2 아래',
+    '- 유형: 비교표',
+    '- 목적: 한눈에 견주어 보기',
+    '- SEO를 고려한 alt text: 가짜 비교표',
+    '',
+    '### 가짜 작은 소제목',
+    '',
+    '| 항목 | 내용 |',
+    '|---|---|',
+    '| 가짜 | 표입니다 |',
+    '',
+    '## 가짜 소제목 둘',
+    '',
+    '자세한 것은 [가짜 안내](https://example.com/guide)를 보세요.',
+    '',
+    '**[이미지 제안]**',
+    '- 유형: 체크리스트',
+    '- 목적: 빠뜨리지 않게',
+  ].join('\n');
+  const seoTitles = params.get('seo') === 'notitle'
+    ? '제목 후보를 정리했습니다.\n\n1. 가짜 제목 후보 (틀을 지키지 않은 답)'
+    : '1.\nTitle: 가짜 SEO 제목 하나: 미리보기에서 만든 글\n(포함 요소: 구체성)\n\nDescription: 가짜 설명 하나입니다.\n\n2.\nTitle: **가짜 SEO 제목 둘**\n\nDescription: 가짜 설명 둘입니다.\n\n3.\nTitle: 가짜 SEO 제목 셋\n\nDescription: 가짜 설명 셋입니다.';
   let seoCalls = 0;
 
   function sseResponse(text, finishReason = 'STOP') {
@@ -254,6 +293,9 @@
       return sseResponse(full);
     }
     seoCalls += 1;
-    return sseResponse(seoAnswer(seoCalls));
+    if (last.includes('Description:')) return sseResponse(seoTitles);
+    // ?seo=cut: 두 번째 답이 길이 한도에 걸려 잘린 것처럼 꾸민다.
+    if (params.get('seo') === 'cut' && seoCalls === 2) return sseResponse(seoBody(seoCalls).slice(0, 120), 'MAX_TOKENS');
+    return sseResponse(seoBody(seoCalls));
   };
 })();
