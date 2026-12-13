@@ -10,10 +10,12 @@ import { createReviewSection } from './review-section';
 import { createSeoSection } from './seo-section';
 import { createSettingsSection } from './settings-section';
 import { readSetup, type SetupTarget } from './setup-section';
+import { createUpdateNotice } from './update-notice';
 import { createVoiceSection } from './voice-section';
 import { createWriteSection, type WriteView } from './write-section';
 
 // 사이드 패널 화면. 맨 위에 단계 띠가 있고, 나머지 화면은 [더 보기] 안에 있다.
+// 단계 띠 바로 아래에는 새 버전 알림이 나올 때가 있다 (update-notice.ts). 어느 화면에서나 보인다.
 //
 // 단계 띠: 글 하나를 만들어 네이버에 넣기까지의 차례
 //   1 주제    주제를 적고 글 만들기 (write-section.ts 의 주제 화면). 처음에는 준비 화면이 나온다 (setup-section.ts)
@@ -174,7 +176,7 @@ moreToggle.addEventListener('click', () => {
 
 const tabBar = h('nav', { class: 'tabs' }, stepRow, moreRow);
 
-app.append(tabBar, ...ALL_TABS.map((tab) => panels.get(tab) as HTMLElement));
+app.append(tabBar, createUpdateNotice(), ...ALL_TABS.map((tab) => panels.get(tab) as HTMLElement));
 
 // 탭 줄의 높이를 알려 둔다. 자료 탭 안의 작은 탭이 이 줄 바로 아래에 붙어 있게 하는 데 쓴다.
 // [더 보기]를 펴거나 패널이 좁아서 줄이 늘면 높이가 달라지므로, 바뀔 때마다 다시 잰다.

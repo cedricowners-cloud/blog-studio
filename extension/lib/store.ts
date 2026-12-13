@@ -6,6 +6,7 @@ import { validatePack, type PromptPack } from './prompts/pack.ts';
 import type { SeoRun } from './seo/engine.ts';
 import { EMPTY_NAVER_KEYS, normalizeNaverKeys, type BlogHit, type NaverKeys, type NewsHit } from './naver/api.ts';
 import { normalizeVoice, type VoiceState } from './voice/library.ts';
+import type { PendingUpdate, UpdateNote } from './update.ts';
 
 export interface SavedKey {
   key: string;
@@ -42,6 +43,9 @@ const KEYS = {
   loginNote: 'serverLoginNote',
   pendingLogin: 'serverPendingLogin',
   accessWaiting: 'serverAccessWaiting',
+  // 새 버전 알림 (lib/update.ts). 배경 코드가 적고 화면이 읽는다.
+  pendingUpdate: 'updatePending',
+  updateNote: 'updateNote',
 } as const;
 
 async function read<T>(key: string, fallback: T): Promise<T> {
@@ -264,3 +268,16 @@ export async function loadBasket(): Promise<ResearchBasket> {
 }
 
 export const saveBasket = (basket: ResearchBasket) => write(KEYS.research, normalizeBasket(basket));
+
+// ───────── 새 버전 알림 ─────────
+// 규칙은 lib/update.ts 에 있다. 여기서는 넣고 꺼내기만 한다. 꺼낸 값은 그 규칙(pendingToShow, noteToShow)으로 걸러서 쓴다.
+
+/** 크롬이 받아 두었지만 아직 바뀌지 않은 새 버전 */
+export const loadPendingUpdate = () => read<unknown>(KEYS.pendingUpdate, null);
+export const savePendingUpdate = (pending: PendingUpdate) => write(KEYS.pendingUpdate, pending);
+export const clearPendingUpdate = () => browser.storage.local.remove(KEYS.pendingUpdate);
+
+/** 새 버전으로 바뀐 뒤 한 번 보여 줄 안내. 사람이 닫으면 지운다 */
+export const loadUpdateNote = () => read<unknown>(KEYS.updateNote, null);
+export const saveUpdateNote = (note: UpdateNote) => write(KEYS.updateNote, note);
+export const clearUpdateNote = () => browser.storage.local.remove(KEYS.updateNote);

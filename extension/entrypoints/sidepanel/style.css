@@ -872,3 +872,27 @@ button.small.on {
   font-size: 11px;
   font-weight: 400;
 }
+
+/* ───────── 새 버전 알림 (update-notice.ts) ───────── */
+
+.update {
+  border-color: var(--accent);
+}
+
+.update-title {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+
+.update-lines {
+  margin: 0 0 10px;
+  padding-left: 18px;
+}
+
+.update-lines li {
+  margin: 0 0 4px;
+}
+
+.update > .buttons {
+  margin-bottom: 0;
+}

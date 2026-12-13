@@ -9,10 +9,13 @@
 //   broken: 읽을 수 없는 답 · blocked: AI가 쓰다가 멈춘 답 · cut: 길이 한도에 걸려 잘린 답
 // - 서버(Supabase)로 가는 요청도 가로채서 가짜로 답한다. 진짜 서버에는 아무것도 보내지 않는다.
 //   시험용 계정은 아래 PREVIEW_LOGIN 에 있다. ?server=denied 는 프롬프트를 받을 수 없는 계정인 것처럼 꾸민다.
+// - ?update=ready 는 새 버전을 받아 둔 것처럼, ?update=done 은 방금 새 버전으로 바뀐 것처럼 꾸민다 (both 는 둘 다).
+//   열려 있는 동안 새 버전이 오는 것은 window.__previewUpdate('99.1.0') 으로 흉내 낸다.
 (() => {
   const params = new URLSearchParams(location.search);
   const store = {};
   const listeners = [];
+  const updateListeners = [];
 
   const local = {
     async get(key) {
@@ -41,7 +44,17 @@
   };
 
   window.chrome = {
-    runtime: { id: 'preview', getURL: (path) => path, getManifest: () => ({ version: window.__PREVIEW_VERSION__ + ' (미리보기)' }) },
+    runtime: {
+      id: 'preview',
+      getURL: (path) => path,
+      getManifest: () => ({ version: window.__PREVIEW_VERSION__ + ' (미리보기)' }),
+      onUpdateAvailable: { addListener: (fn) => updateListeners.push(fn) },
+      // 진짜 확장에서는 확장이 새로 시작되고 패널이 닫힌다. 여기서는 눌렸는지만 적어 둔다.
+      reload: () => {
+        window.__previewReloads = (window.__previewReloads || 0) + 1;
+        console.log('[미리보기] 확장을 새로 시작해요 (진짜 확장에서는 패널이 닫혀요)');
+      },
+    },
     storage: { local, onChanged: { addListener: (fn) => listeners.push(fn) } },
     tabs: {
       create: async ({ url }) => console.log('[미리보기] 새 탭을 열어요:', url),
@@ -76,6 +89,14 @@
   if (params.get('naver')) {
     store.naverKeys = { clientId: 'preview-id', clientSecret: 'preview-secret', license: 'preview-license', secret: 'preview-ad-secret', customerId: '1234567' };
   }
+
+  // ?update= 는 새 버전 소식을 넣어 둔다. 진짜 확장에서는 배경 코드(background.ts)가 적는다.
+  const update = params.get('update');
+  if (update === 'ready' || update === 'both') store.updatePending = { version: '99.0.0' };
+  if (update === 'done' || update === 'both') store.updateNote = { from: '0.12.3', to: window.__PREVIEW_VERSION__ };
+  window.__previewUpdate = (version) => {
+    for (const fn of updateListeners) fn({ version });
+  };
 
   if (params.get('keys')) {
     store.aiKeys = { gemini: { key: 'preview-key-0000', model: 'fake-large', models: MODELS, checkedAt: new Date().toISOString() } };
